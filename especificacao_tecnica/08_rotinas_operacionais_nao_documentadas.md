@@ -15,10 +15,12 @@
 ### 1.2 Regras Fundamentais
 1. **Sem Novo Cadastro (CPF / CNPJ Único):**
    * Não se deve criar um novo registro de cliente (`clientes_pf` ou `clientes_pj`) nem duplicar o documento no sistema. O cliente retorna no seu cadastro existente, voltando à situação **`'A'` (Ativo)**.
-2. **Mesmo Rito da Adesão Inicial (com Margem Comercial de Negociação / Isenção para PF e PJ):**
+2. **Mesmo Rito da Adesão Inicial (Separação de Taxas PF vs. PJ):**
    * O processo funciona operacionalmente como uma nova adesão:
      * Atualização dos dados cadastrais / nova ficha de contrato;
-     * **Valores Padrão na Configuração + Negociação/Isenção em Tela:** Tanto as taxas de **PF** quanto as de **PJ** (**Taxa de Adesão/Reativação** e **Taxa de Manutenção Anual**) já vêm preenchidas por padrão com o valor definido na configuração administrativa/plano. Na tela de cadastro ou reativação, existe a opção explícita para **isentar** ou **negociar o valor** de cada taxa (dando "gordura comercial" para fechar o contrato mostrando ao cliente/empresa o desconto ou isenção concedida, respeitando a alçada de autorização quando aplicável).
+     * **Taxas Configuradas Separadamente (PF vs. PJ):** As taxas padrão (**Taxa de Adesão**, **Taxa de Reativação** e **Taxa de Manutenção Anual**) são configuradas **separadamente para PF e para PJ** na área administrativa:
+       * **Pessoa Física (PF):** Não há isenção nem valor negociado individual na ficha do cliente — aplica-se sempre o valor oficial vigente (para realizar campanhas promocionais de isenção, basta configurar temporariamente a taxa para `0,00` na área administrativa).
+       * **Pessoa Jurídica (PJ):** As taxas incidem **por funcionário** (como se cada funcionário fosse um cadastro PF — ex.: empresa com 10 funcionários paga 10 taxas), partindo de valores padrão próprios de PJ (menores que os de PF para não encarecer a folha), com opção explícita no contrato PJ para **isentar** ou **negociar o valor** como margem comercial (respeitando a alçada RBAC).
 3. **Registro Financeiro Obrigatório no Caixa (Correção de Ponto Cego do Legado):**
    * **Como era feito manualmente no legado:** O sistema legado não reconhecia a entrada financeira da reativação. O operador precisava ir direto ao banco, pegar a última parcela do último carnê, alterar manualmente o `ANOMES` e o `DTVENC` para o mês atual, liquidar/baixar os débitos e aguardar o próximo lote de carnês.
    * **Como deve funcionar no novo sistema:** A rotina de reativação deve gerar um lançamento financeiro próprio (ex.: carnê avulso com `id_parc = 'REATIVACAO'` ou equivalente), registrando **data de pagamento, valor recebido e usuário responsável**, para que o dinheiro entre oficialmente nos relatórios de **Caixa / Contas Recebidas** e na trilha de `auditoria_eventos`.
@@ -67,15 +69,15 @@
 
 ## 5. Acordo / Renegociação Parcelada de Dívida (`N` Parcelas em `M` Parcelas)
 
-* **Cenário Real:** Um cliente deve, por exemplo, **R\$ 100,00** (4 parcelas de R\$ 25,00) e negocia pagar essa dívida em **3x** (valores que **não são múltiplos** das parcelas originais, podendo ainda envolver desconto ou acréscimo).
+* **Cenário Real:** Um cliente deve, por exemplo, **R\$ 100,00** (4 parcelas de R\$ 25,00) e negocia pagar essa dívida com ou sem **valor de Entrada no ato** + parcelamento do saldo restante em **$M$ vezes** (ex.: entrada de R\$ 20,00 + restante em 3x, ou sem entrada em 3x — valores que **não são múltiplos** das parcelas originais, podendo ainda envolver desconto ou acréscimo).
 * **Como é feito hoje ("por baixo dos panos"):** O sistema legado só consolida em 1 única parcela `'DEBIT'`. Quando há parcelamento da dívida, a equipe gera boletos avulsos fora do sistema, precisa ficar conferindo manualmente no banco se o cliente pagou e ainda enfrenta a dúvida de quais parcelas originais baixar no sistema quando os valores pagos não batem com múltiplos das parcelas antigas.
 * **Como deve funcionar no novo sistema:**
   1. O operador seleciona as $N$ parcelas em aberto que entrarão no acordo;
-  2. Define as condições do acordo (valor negociado com eventual desconto/juros, quantidade $M$ de parcelas e datas de vencimento);
-  3. **Quando o acordo é firmado:** O sistema faz a **baixa técnica imediata** das $N$ parcelas originais (`valor_pago = 0.00`, `situacao_parcela = 'RENEGOCIADA'`, vinculadas ao acordo), removendo-as da inadimplência comum sem inflar o caixa;
-  4. O sistema gera as **$M$ novas parcelas do acordo** (`tipo_parcela = 'ACORDO_RENEGOCIACAO'`, `situacao_parcela = 'ABERTA'`) com `nosso_numero` próprio, integradas normalmente à remessa CNAB 240 e com **baixa automática via arquivo de retorno bancário**, preservando o vínculo completo entre o acordo, as $M$ parcelas geradas e as $N$ parcelas originais;
-  5. **Quando o cliente quita a última das $M$ parcelas do acordo:** As $N$ parcelas originais mudam automaticamente seu status de **`'RENEGOCIADA'`** para **`'QUITADA_POR_ACORDO'`** (permanecendo sempre com `valor_pago = 0.00` para nunca duplicar o valor recebido no caixa, já que o dinheiro real entrou nas parcelas do acordo);
-  6. **Regra da Sobra de Centavos na 1ª Parcela:** Sempre que a divisão do valor total do acordo pelas $M$ parcelas não for exata nos centavos (ex.: R\$ 100,00 dividido em 3x $\to$ base de R\$ 33,33 e sobra de R\$ 0,01), **a diferença de centavos deve ser somada obrigatoriamente na 1ª parcela do acordo (`REN 01/M`)** (1ª de R\$ 33,34 e as demais de R\$ 33,33), garantindo que a soma das parcelas bata exatamente com o total negociado;
+  2. Define as condições do acordo: valor negociado (com eventual desconto/juros), **valor de entrada opcional** (pago no ato/balcão ou boleto de entrada), quantidade $M$ de parcelas para o saldo restante e datas de vencimento;
+  3. **Quando o acordo é firmado:** O sistema faz a **baixa técnica interna** das $N$ parcelas originais (`valor_pago = 0.00`, `situacao_parcela = 'RENEGOCIADA'`, vinculadas ao acordo), removendo-as da inadimplência interna sem inflar o caixa — **mantendo as parcelas originais quietas no banco (SEM informar liquidação nem baixa `'02'` ao Sicoob enquanto o acordo estiver em andamento!)**;
+  4. O sistema gera a parcela de **entrada** (quando houver) e as **$M$ novas parcelas do acordo** (`tipo_parcela = 'ACORDO_RENEGOCIACAO'`, `situacao_parcela = 'ABERTA'`) com `nosso_numero` próprio, integradas normalmente à remessa CNAB 240 e com **baixa automática via arquivo de retorno bancário**, preservando o vínculo completo entre o acordo, as parcelas geradas e as $N$ parcelas originais;
+  5. **Quando o cliente quita a última parcela do acordo:** As $N$ parcelas originais mudam automaticamente seu status de **`'RENEGOCIADA'`** para **`'QUITADA_POR_ACORDO'`** (permanecendo sempre com `valor_pago = 0.00` para nunca duplicar o valor recebido no caixa) — e **somente nesse momento** as originais que ainda estiverem registradas no Sicoob entram na fila de pedido de baixa `'02'`. Se o cliente atrasar parcelas do acordo, o acordo permanece aberto e um **novo acordo** futuro pode englobar tanto as parcelas em aberto do acordo anterior quanto quaisquer outras mensalidades vencidas (e se o acordo foi criado por engano sem nenhum pagamento, pode ser cancelado devolvendo as originais para `'ABERTA'`);
+  6. **Regra da Sobra de Centavos na 1ª Parcela do Parcelamento:** Sempre que a divisão do saldo parcelado ($V_{\text{total}} - V_{\text{entrada}}$) pelas $M$ parcelas não for exata nos centavos (ex.: R\$ 100,00 dividido em 3x $\to$ base de R\$ 33,33 e sobra de R\$ 0,01), **a diferença de centavos deve ser somada obrigatoriamente na 1ª parcela do parcelamento (`REN 01/M`)** (1ª de R\$ 33,34 e as demais de R\$ 33,33), garantindo que a Entrada + soma das parcelas batam exatamente com o total negociado;
   7. **Filtros no Relatório de Inadimplentes:** O relatório de inadimplentes contará com um **Filtro Geral** (onde aparecem tanto clientes com mensalidades vencidas quanto clientes com parcelas de renegociação vencidas) e um **Filtro Exclusivo de Inadimplência de Renegociações** (para visualizar apenas acordos em atraso).
 
 ---
@@ -96,7 +98,7 @@
 
 * **Evolução em Relação ao Legado:** O sistema legado trabalhava com apenas um valor padrão global digitado pelo operador na hora de gerar o carnê (`valor_titular`, `valor_dependente` e `valor_acrescimo`). **No novo sistema, o operador não digita mais esses valores na geração do carnê** — todos os valores vêm automaticamente da configuração administrativa do plano e dos benefícios vinculados a cada cliente.
 * **Novo Modelo Desejado:**
-  1. **Gestão de Planos e Combos (`planos` + `plano_beneficios_inclusos` + `configuracoes_sistema`):** O Administrador pode cadastrar planos independentes ou montar novos **pacotes/combos** selecionando um **plano base + quaisquer benefícios adicionais** (ex.: *Básico R\$ 26,00 + Pet R\$ 5,00*). O sistema **sugere** o valor final somando as partes, mas o Administrador tem autonomia para definir um **preço fechado diferente da soma** (ex.: *Plano Bronze* fechado em R\$ 30,00 + R\$ 3,50 por dependente), além de configurar os valores padrão de **`valor_taxa_adesao`** (matrícula/entrada), **`valor_taxa_reativacao`** (retorno de ex-cliente) e **`valor_taxa_manutencao_anual`** (cobrada anualmente a partir do 2º carnê PF, sem desconto na `UNICA`, e como referência de tabela para PJ) e `desconto_parcela_unica_percent`. Na tela de cadastro/contrato (PF e PJ), esses valores vêm carregados por padrão, com opção para **isentar** ou **negociar o valor** como margem comercial no fechamento do contrato.
+  1. **Gestão de Planos e Combos (`planos` + `plano_beneficios_inclusos` + `configuracoes_sistema`):** O Administrador pode cadastrar planos independentes ou montar novos **pacotes/combos** selecionando um **plano base + quaisquer benefícios adicionais** (ex.: *Básico R\$ 26,00 + Pet R\$ 5,00*). O sistema **sugere** o valor final somando as partes, mas o Administrador tem autonomia para definir um **preço fechado diferente da soma** (ex.: *Plano Bronze* fechado em R\$ 30,00 + R\$ 3,50 por dependente), além de configurar **separadamente para PF e para PJ** os valores padrão de **`valor_taxa_adesao`** (matrícula/entrada), **`valor_taxa_reativacao`** (retorno de ex-cliente) e **`valor_taxa_manutencao_anual`** (cobrada anualmente a partir do 2º carnê PF, sem desconto na `UNICA`, e **por funcionário** no PJ) e `desconto_parcela_unica_percent`. No **PF** não há negociação individual na ficha do cliente (campanhas temporárias de isenção zeram o valor para `0,00` na área administrativa); no **PJ**, os valores próprios de PJ vêm carregados por padrão com opção de **isentar** ou **negociar o valor** no fechamento do contrato corporativo.
   2. **Benefícios / Serviços Agregados Avulsos (`beneficios_adicionais`):** Possibilidade de cadastrar serviços modulares (ex.: *Seguro Funeral*, *Seguro Residencial*, *Cuidado Pet*) que o associado pode contratar de forma avulsa somados ao seu plano base (ex.: *Plano Básico + Pet*), **inclusive de forma individualizada para dependentes** que não fazem parte da cobertura padrão (ex.: plano funerário cobre titular, cônjuge e filhos menores no valor base, mas filhos maiores, pais, sogro/sogra ou netos podem contratar o funeral individualmente mediante acréscimo de valor e preenchimento obrigatório de CPF, estado civil, sexo e data de nascimento).
   3. **Cálculo de Mensalidade:** Na geração de carnês, a mensalidade base $M$ e a taxa anual $A$ vêm diretamente do plano vinculado ao associado somado aos benefícios adicionais ativos do titular e de cada dependente.
 
@@ -186,7 +188,8 @@
 * **Conformidade Legal (CRM e LGPD):**
   * **Regra Crítica do CRM (Proibição de Divulgação Pública de Preços):** O servidor/API **jamais** envia valores (R\$) ou percentuais (%) em rotas públicas ou no Guia PDF enviado ao associado quando o cadeado `bloqueio_divulgacao_valores` estiver ativo (padrão `TRUE` para todo cadastro, destravável **exclusivamente por `ADMINISTRADOR`**). A tabela resumida com menores preços é **estritamente interna**.
   * **Separação LGPD (`LGPD.pdf`):** Dados particulares/pessoais do profissional e contatos internos (`parceiros_contatos`) ficam isolados do guia público; redes sociais (Instagram, Facebook e WhatsApp) possuem permissão individual (`SIM`/`NÃO`) de divulgação, e o sistema deve gerar o **Termo LGPD em PDF** para assinatura e arquivamento em `parceiros_documentos`.
-* **Governança e Manutenção da Rede:**
+* **Governança, Pré-Cadastro e Manutenção da Rede:**
+  * **Fluxo de Pré-Cadastro até Assinatura (`PRE_CADASTRO` $\to$ `ATIVO`):** Como parceiros geralmente não estão presencialmente no balcão, todo novo parceiro nasce como **`PRE_CADASTRO`** (**invisível** no Guia PDF, no guia online e nas buscas de atendimento) para gerar e imprimir o **Contrato de Credenciamento** e o **Termo LGPD** (`documentos_emitidos`). Somente quando a equipe confirmar no sistema que o parceiro assinou o contrato/LGPD (e anexar os documentos assinados) é que o cadastro passa a **`ATIVO`** e fica visível;
   * Controle de **duas datas independentes** (`cadastro_atualizado_em` e `precos_atualizados_em`) com alertas automáticos de revisão semestral (6 meses) e botão de confirmação quando não houver alteração;
   * Permissão interna segregada para alteração de tabelas de preços (todos os colaboradores autorizados visualizam valores internos, mas apenas perfis com permissão podem alterar);
   * **Histórico dedicado de reajustes** (`parceiros_precos_historico`) além da auditoria geral;
@@ -196,12 +199,15 @@
 
 ---
 
-## 16. Regra Arquitetural Obrigatória: Isolamento Total de Ambiente e Dados por Perfil (Multi-Perfil / RLS)
+## 16. Regra Arquitetural Obrigatória: Isolamento Total de Ambiente, Perfis Dinâmicos, RBAC por Unidade e 2FA Obrigatório
 
-* **Diretriz Inegociável de Segurança:** O sistema atenderá **8 perfis distintos** (`ADMINISTRADOR`, `COLABORADOR`, `ASSOCIADO_PF`, `DEPENDENTE_PF`, `EMPRESA_PJ`, `FUNCIONARIO_PJ`, `DEPENDENTE_PJ` e `PARCEIRO`), com **separação estrita de ambiente e dados** aplicada obrigatoriamente no **backend** e reforçada no banco PostgreSQL (**RLS — *Row-Level Security***):
-  * Cada usuário enxerga e opera **exclusivamente** os registros vinculados à sua própria titularidade, contrato, empresa, unidade(s) autorizada(s) ou cadastro de parceiro;
-  * Perfis externos nunca têm acesso a dados internos (contatos particulares, observações internas, tabelas de preço bloqueadas pelo CRM ou registros de terceiros);
-  * No futuro módulo de **Autorizações**, a área do `PARCEIRO` exibirá apenas os atendimentos/autorizações emitidos especificamente para aquele parceiro.
+* **Diretriz Inegociável de Segurança:**
+  * **2FA (Verificação em 2 Etapas) Obrigatório para TODOS** (equipe interna e todos os portais externos), com recuperação de senha via códigos temporários com hash e validade curta (`usuarios_tokens_seguranca`).
+  * **Equipe Interna (Perfis-Modelo Dinâmicos + Matriz por Unidade):** Área de Segurança gerenciada pelo **`ADMINISTRADOR_MASTER`** permitindo criar, ativar/desativar e alterar as permissões padrão dos perfis-modelo (nascendo com `ADMINISTRADOR_MASTER` [protegido], `ADMINISTRADOR`, `GERENTE` e `OPERADOR`), com selo **`(Alterado)`** quando personalizado, reconhecimento automático quando coincidir 100% com outro perfil ativo, e chave **"Replicar para todas as unidades"** nascendo **ligada** por padrão (podendo ser desligada para configurar cada filial independentemente).
+  * **7 Perfis Externos 100% Isolados (SEM acesso à matriz interna):** `ASSOCIADO_PF`, `DEPENDENTE_PF`, `EMPRESA_PJ`, `FUNCIONARIO_PJ`, `DEPENDENTE_PJ`, **`PARCEIRO_PF`** e **`PARCEIRO_PJ`**, com separação estrita aplicada no **backend** e reforçada no banco PostgreSQL (**RLS — *Row-Level Security***):
+    * Cada usuário enxerga e opera **exclusivamente** os registros vinculados à sua própria titularidade, contrato, empresa, unidade(s) autorizada(s) ou cadastro de parceiro;
+    * Perfis externos nunca têm acesso a dados internos (contatos particulares, observações internas, tabelas de preço bloqueadas pelo CRM ou registros de terceiros);
+    * No futuro módulo de **Autorizações**, a área do `PARCEIRO_PF` / `PARCEIRO_PJ` exibirá apenas os atendimentos/autorizações emitidos especificamente para aquele parceiro.
 
 ---
 
@@ -289,3 +295,31 @@
 * **Cuidados Arquiteturais Obrigatórios:**
   * **Fila Assíncrona para Lotes Grandes:** Na geração em massa de renovações (centenas/milhares de boletos), enfileirar os envios em segundo plano (*worker*/fila) com controle de taxa (*rate limit*) e retentativas idempotentes para não travar a interface nem sofrer bloqueio da API;
   * **Convivência Híbrida com CNAB 240:** Manter `CNAB_240` como modo padrão inicial e contingência em `contas_cobranca` (`modo_integracao`), permitindo ativar `API_SICOOB_V3` por conta quando estiver 100% homologado.
+
+---
+
+## 22. Pagamentos Antecipados ("Fim do Caderninho") e Protocolo de Envio de Carnês por Unidade
+
+* **Problema Real no Legado:** Devido à trava que impede gerar carnês muito adiantados (janela de 60 dias), quando um cliente paga mensalidades futuras que ainda não existem no sistema, a equipe precisa anotar manualmente num caderninho e repetir tentativas de baixa a cada nova geração de carnês.
+* **Solução Nativa no Sistema Novo (`pagamentos_antecipados`):**
+  1. A atendente registra o recebimento antecipado da competência futura (`anomes`, valor pago, forma de pagamento, unidade e usuário), entrando imediatamente no **Resumo de Recebimentos** da data real e emitindo recibo ao associado;
+  2. **Compensação Automática na Geração de Carnês:** Toda geração de carnês PF verifica automaticamente os pagamentos antecipados pendentes daquele cliente e já quita as parcelas recém-nascidas correspondentes — **garantindo quitação integral pelo valor pago na época mesmo que o plano tenha sofrido reajuste posterior**, sem duplicar no caixa e sem enviar para remessa CNAB `'01'`;
+  3. **Montagem de Carnês e Listagem para Unidades:** Os PDFs/documentos de montagem destacam claramente as lâminas já pagas antecipadamente para serem retiradas antes do envio ao cliente, e o sistema gera a **Listagem / Protocolo de Envio de Carnês por Unidade** (apenas para unidades ativas) sinalizando quais carnês já possuem parcelas pagas.
+
+---
+
+## 23. Documentos Emitidos pelo Sistema, Pré-Cadastro, Cortesia Oficial e Baixa por Código de Barras
+
+* **Documentos Emitidos (`documentos_emitidos`) vs. Anexos Digitalizados (`documentos_adesao`):** Todo documento oficial gerado pelo sistema (Ficha de Adesão, Contrato, Formulário de Alteração de Dependente, Termo de Cancelamento/Reativação, Contrato de Renegociação, Termo LGPD) recebe numeração sequencial própria, foto congelada dos dados e elo opcional com o documento assinado escaneado depois — permitindo listar pendências de assinatura e exibir tudo na ficha 360º e no futuro portal do cliente.
+* **Pré-Cadastro $\to$ Confirmado (PF, PJ e Parceiros):** Em PF e PJ, o operador imprime a ficha em pré-cadastro para conferência presencial podendo corrigir qualquer dado livremente; após confirmado, alterar CPF/CNPJ ou Nome/Razão Social exige justificativa + aprovação de superior. Em Parceiros, o cadastro nasce como `PRE_CADASTRO` (invisível) até confirmação da assinatura do contrato/LGPD.
+* **Cortesia / Isenção Oficial (Fim do `11/11/1111`):** Substitui o truque manual da data `11/11/1111` por uma ação oficial (`situacao_parcela = 'ISENTA_CORTESIA'`) com motivo obrigatório e alçada de superior, travando ainda o sistema para **nunca aceitar data de pagamento futura**.
+* **Baixa Manual por Leitor de Código de Barras + Estorno Seguro Pós-Banco:** Suporte direto a leitor óptico (44 dígitos do código de barras) e, em caso de estorno de baixa errada cuja baixa `'02'` já foi confirmada no Sicoob, arquivamento da parcela antiga (preservando o Nosso Número histórico) com geração automática de **parcela substituta** com novo Nosso Número.
+
+---
+
+## 24. Visão Futura: Módulo Financeiro e Caixa Diário Completo
+
+> **Status:** Planejado como **módulo futuro independente**, compartilhando o mesmo banco PostgreSQL.
+
+* No escopo atual, o sistema oferece o **Relatório de Resumo de Recebimentos** (puxado diretamente de `parcelas` + `pagamentos_antecipados`, filtrado por data, unidade, operador e meio de pagamento).
+* Futuramente será construído o **Módulo Financeiro / Caixa Completo**, contemplando: **Abertura e Fechamento formal de Caixa** (fundo de troco, sangrias, suprimentos, conferência física de espécie vs. sistema), **Contas a Pagar / Despesas**, **Importação de Extratos Bancários** e **Fluxo de Caixa consolidado** — aproveitando diretamente a tabela de contas bancárias (`contas_cobranca` com parâmetros de boleto opcionais) que já nasce estruturada para isso.
