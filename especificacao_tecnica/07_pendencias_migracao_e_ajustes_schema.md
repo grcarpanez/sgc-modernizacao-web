@@ -1102,6 +1102,37 @@
 
 ---
 
+### 1.31 Arquitetura de Isolamento em 5 `Schemas`, Crachás de Banco (`Roles`), Vitrine Pública (`VIEW`) e Infraestrutura de Escala (Fechado)
+
+* **Decisão Arquitetural Oficial (Padrão Ouro PostgreSQL):** Manter **1 único banco PostgreSQL** (preservando chaves estrangeiras reais, transações atômicas "tudo ou nada" para baixas/carnês/CNAB e backup sincronizado), porém **eliminando o uso do schema `public` aberto** (`REVOKE ALL ON SCHEMA public FROM PUBLIC`) e organizando as **61 tabelas em 5 `schemas` isolados** com **usuários de banco (`roles`) de menor privilégio**:
+  1. **`seguranca` (`9` tabelas):** `perfis_modelo`, `permissoes_catalogo`, `perfil_modelo_permissoes`, `usuarios`, `usuario_vinculos_acesso`, `usuario_unidades_acesso`, `usuario_unidade_permissoes`, `usuarios_tokens_seguranca`, `auditoria_eventos`.
+  2. **`core` (`7` tabelas):** `unidades`, `contas_bancarias`, `planos`, `beneficios_adicionais`, `plano_beneficios_inclusos`, `configuracoes_sistema`, `tipos_documento`.
+  3. **`associados` (`16` tabelas):** `adesoes`, `clientes_pf`, `dependentes_pf`, `cliente_pf_beneficios_adicionais`, `dependente_pf_beneficios_adicionais`, `clientes_pj`, `clientes_pj_contatos`, `clientes_pj_planos_padrao`, `funcionarios_pj`, `dependentes_func_pj`, `funcionario_pj_beneficios_adicionais`, `dependente_func_pj_beneficios_adicionais`, `historico_contratos`, `documentos_adesao`, `documentos_emitidos`, `solicitacoes_movimentacao`.
+  4. **`financeiro` (`11` tabelas):** `lotes_arquivos`, `lotes_geracao_carnes`, `fila_geracao_carnes`, `carnes`, `carnes_entrega_contatos`, `parcelas`, `renegociacoes`, `renegociacao_itens`, `pagamentos_antecipados`, `fila_segunda_via`, `autorizacoes_financeiras_excecao`.
+  5. **`rede` (`18` tabelas exclusivas do Módulo 1 + Vitrine Pública `VIEW`):** `categorias`, `subcategorias`, `catalogo_procedimentos`, `profissionais`, `profissionais_subcategorias`, `convenios`, `parceiros`, `parceiros_subcategorias`, `parceiros_locais`, `parceiros_locais_subcategorias`, `parceiros_profissionais`, `parceiros_contatos`, `parceiros_contatos_locais`, `parceiros_documentos`, `parceiros_precos_beneficios`, `parceiros_precos_historico`, `parceiros_planos_elegiveis`, `parceiros_destaques` + **`VIEW` pública somente-leitura (`rede.vw_guia_publico_*`)** filtrando exclusivamente parceiros `ATIVO`, sem contatos internos, sem observações internas, respeitando flags LGPD de redes sociais e a **Trava Dupla CRM** de preços.
+
+* **4 Papéis / Usuários de Banco Separados (Princípio do Menor Privilégio — `Roles` PostgreSQL):**
+  1. **`sgc_guia_publico` (Vitrine Pública / Site / Busca Aberta):** Permissão **exclusiva de `SELECT`** nas `VIEW`s públicas do schema `rede` (zero acesso de leitura ou escrita em `seguranca`, `associados`, `financeiro`, `core` ou tabelas sigilosas de `rede`).
+  2. **`sgc_portal_externo` (Portais de Associados, Dependentes, Empresas PJ e Parceiros):** Acesso restrito com **RLS (*Row-Level Security*) obrigatório** ativado nas tabelas sensíveis (cada sessão acessa apenas linhas do seu `vinculo_acesso_id` / titularidade ativa; bloqueio físico de leitura de outros usuários em `seguranca.usuarios`, salvo representantes do mesmo `parceiro_id`/`cliente_pj_numero` quando `ADMIN_CONTA`).
+  3. **`sgc_app_interno` (Sistema Operacional das Unidades e Financeiro):** Leitura e escrita operacional nos 5 schemas respeitando RBAC da aplicação e **sem permissão de `UPDATE` nem `DELETE` em `seguranca.auditoria_eventos`** (*append-only* — somente `INSERT` e `SELECT`, garantindo auditoria imutável mesmo em caso de comprometimento da aplicação) e **sem permissão de `DDL`** (`DROP`/`ALTER TABLE`).
+  4. **`sgc_migrador` (Somente Migrações/ETL):** Usado exclusivamente por scripts de migração/atualização de estrutura (`Alembic`/`Flyway`), nunca utilizado pelo servidor web em produção.
+
+* **Blindagem Complementar da Identidade Única (`seguranca.usuarios`):**
+  * Mantém-se **1 tabela única de identidade** (padrão de mercado para suportar CPF único + troca de área/conta sem senhas duplicadas), reforçada por:
+    1. Separação estrita entre **Autenticação** (`seguranca.usuarios`) e **Autorização** (`usuario_vinculos_acesso`, `usuario_unidades_acesso`, `usuario_unidade_permissoes` — portais de Parceiro/PJ só podem criar vínculos de `OPERADOR_CONTA` para o próprio estabelecimento, nunca `EQUIPE_INTERNA`);
+    2. **RLS** impedindo que logins externos listem ou consultem outros logins (como o Master);
+    3. **Tokens JWT curtos carimbados com `vinculo_acesso_id`** (rotas internas `/api/v1/interno/*` rejeitam qualquer token que não seja `EQUIPE_INTERNA`);
+    4. **Separação lógica/domínio de acesso** (possibilidade de servir painel interno e portais externos em rotas/subdomínios distintos com *rate limiting* independente);
+    5. **Endurecimento para `ADMINISTRADOR_MASTER` e Equipe Interna:** 2FA obrigatório via App Autenticador preferencialmente, sessão ociosa mais curta e alerta automático de login/alteração de permissão.
+
+* **Diretrizes Obrigatórias de Infraestrutura e Escala (a espelhar também no `06_guia_execucao_ia_agentica.md`):**
+  1. **Cache na Frente do Guia Público (Redis / Cache HTTP / CDN):** Armazenar em cache de memória rápida as consultas públicas do Guia de Parceiros (invalidando automaticamente quando um parceiro/destaque/preço é alterado), absorvendo picos de milhares de acessos sem sobrecarregar o PostgreSQL.
+  2. **Connection Pooler Obrigatório (`PgBouncer` em modo `transaction`):** Organizar milhares de requisições simultâneas sobre um número enxuto e controlado de conexões reais ao PostgreSQL (recurso nativo em provedores gerenciados como Supabase, Neon e Google Cloud SQL).
+  3. **Réplica de Leitura (*Read Replica* — Escala Horizontal Futura):** Quando o volume de buscas públicas e relatórios analíticos crescer, ativar uma réplica somente-leitura para direcionar o Guia Público e relatórios pesados, deixando o banco primário 100% dedicado às transações operacionais e financeiras.
+  4. **Exceção Futura de 2º Banco Físico:** Caso seja desenvolvido futuramente um módulo de **Prontuário Médico Eletrônico** (dados clínicos sensíveis de saúde sob normas do CFM/LGPD reforçada), recomenda-se isolá-lo em um banco físico dedicado, integrado apenas por identificador seguro (`public_id UUID`).
+
+---
+
 ## 2. Pendências Obrigatórias para o ETL de Migração (`Firebird -> PostgreSQL`)
 
 > **Regra Transversal Obrigatória — Idempotência Total:** Todos os scripts e rotinas de migração e saneamento descritos abaixo **devem ser 100% idempotentes** (executar o processo mais de uma vez sobre a mesma base deve produzir exatamente o mesmo estado final, sem duplicar registros nem sobrescrever ou corromper correções já aplicadas).
