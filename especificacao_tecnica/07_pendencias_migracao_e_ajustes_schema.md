@@ -2,7 +2,7 @@
 
 > **Propósito deste Documento:** Registrar problemas, lacunas de modelagem e decisões técnicas descobertas durante a revisão conjunta dos schemas (`01_schema_firebird_legado.sql` e `02_schema_postgresql_moderno.sql`). Este arquivo serve como **memória oficial para a IA Agêntica** revisar o `02_schema_postgresql_moderno.sql` antes do congelamento do banco e implementar corretamente o script de migração (`Firebird -> PostgreSQL`).
 >
-> **Status:** Em construção (atualizado conforme o avanço da leitura dos arquivos `.sql`).
+> **Status:** Concluído — Todas as 61 tabelas, regras de negócio, identidade única/RBAC, catálogo de índices e checklist ETL fechados; pronto para refatoração final do `02_schema_postgresql_moderno.sql`.
 
 ---
 
@@ -71,12 +71,13 @@
 * **Necessidade Real na Reativação PF:**
   * Quando um cliente PF passa por **Reativação**, ele já paga a taxa de reativação no ato (ou tem sua condição aprovada), portanto o **primeiro carnê `CARNE_PF` (`12+1`) gerado após a reativação NÃO deve cobrar a Taxa de Manutenção Anual** ($A = 0,00$), exatamente como ocorre no 1º carnê de um cliente novo.
   * **Proteção contra conflito com Renegociação:** Um carnê de **`RENEGOCIACAO`** (que pode ocorrer antes ou depois da reativação) **nunca** cobra taxa de manutenção anual e **nunca** consome nem zera a isenção do cliente.
-* **Ação no Schema (Modelo Híbrido: Fila + Varredura):**
-  * Criar a tabela **`fila_geracao_carnes`** (`id`, `num_adesao`, `tipo_origem` [`ADESAO`, `REATIVACAO`], `parcela_gatilho_id` [`REFERENCES parcelas(id)`], `isento_taxa_manutencao BOOLEAN NOT NULL DEFAULT TRUE`, `status` [`PENDENTE`, `PROCESSADO`, `CANCELADO`], `carne_gerado_numero` [`REFERENCES carnes(numero)`], `created_at`, `processado_em`, `created_by`);
+* **Ação no Schema (Modelo Híbrido: Fila + Varredura — Bloco 6, Especificação Fechada):**
+  * **Colunas Fechadas de `fila_geracao_carnes`:** `id BIGSERIAL PK`, `public_id UUID NOT NULL DEFAULT gen_random_uuid() UNIQUE`, `num_adesao INTEGER NOT NULL REFERENCES adesoes(numero)`, `tipo_origem tipo_origem_fila_carne_enum NOT NULL` (`ADESAO`, `REATIVACAO`, `REABERTURA_ANULACAO`, `INCLUSAO_MANUAL`), `parcela_gatilho_id BIGINT REFERENCES parcelas(id)`, `isento_taxa_manutencao BOOLEAN NOT NULL DEFAULT TRUE`, `status status_fila_carne_enum NOT NULL DEFAULT 'PENDENTE'` (`PENDENTE`, `PROCESSADO`, `CANCELADO`), `carne_gerado_numero INTEGER REFERENCES carnes(numero)` *(nasce `NULL` enquanto `PENDENTE`, preenchido automaticamente quando o carnê nasce)*, `processado_em TIMESTAMPTZ` *(nasce `NULL`, preenchido na geração)*, `observacoes TEXT`, `created_at`, `updated_at`, `created_by`, `updated_by`.
+  * **Trava:** Índice único parcial `(num_adesao) WHERE status = 'PENDENTE'` (garante no máximo 1 pedido pendente de carnê anual `12+1` por associado na fila ao mesmo tempo).
   * **Regra Estrita da Fila e da Remessa de Carnês:**
-    * Apenas pedidos de carnê padrão **`12+1` (`tipo_carne = 'CARNE_PF'`)** entram em `fila_geracao_carnes` (disparados automaticamente na quitação da taxa de `ADESAO` ou `REATIVACAO` PF).
+    * Apenas pedidos de carnê padrão **`12+1` (`tipo_carne = 'CARNE_PF'`)** entram em `fila_geracao_carnes` (disparados automaticamente na quitação da taxa de `ADESAO` ou `REATIVACAO` PF, ou reabertos na anulação de carnê com erro).
     * Boletos de **`ADESAO`** (1 boleto), **`REATIVACAO`** (1 boleto), **`RENEGOCIACAO`** (acordo) e **`SEGUNDA_VIA`** **nunca** entram nessa fila nem na remessa periódica de geração de carnês — são impressos/enviados diretamente ao associado pelo operador no ato da operação.
-  * Na geração periódica de carnês (`CARNE_PF`), o sistema combina: (1) os itens `PENDENTE` de `fila_geracao_carnes` (sempre com Taxa de Manutenção Anual $A = 0,00$) e (2) a varredura de renovação dos clientes ativos existentes que atingiram o gatilho da `10/12` quitada dentro da janela de 60 dias (com $A = \text{valor\_taxa\_manutencao\_anual}$ do plano).
+  * Na geração periódica de carnês (`CARNE_PF`), o sistema combina: (1) os itens com `status = 'PENDENTE'` de `fila_geracao_carnes` (sempre com Taxa de Manutenção Anual $A = 0,00$) e (2) a varredura de renovação dos clientes ativos existentes que atingiram o gatilho da `10/12` quitada dentro da janela de 60 dias (com $A = \text{taxa\_manutencao\_anual\_pf}$ de `configuracoes_sistema`).
   * *(Opcionalmente, manter também `isento_taxa_proxima_renovacao BOOLEAN NOT NULL DEFAULT FALSE` em `clientes_pf` como trava redundante, consumida **exclusivamente** por `tipo_carne = 'CARNE_PF'`.)*
 
 ---
@@ -116,8 +117,9 @@
 * **Estado Atual no SQL Moderno:** `parcelas.parcela_consolidadora_id` aponta para apenas **1** parcela destino (atendendo somente o `'DEBIT'` à vista/`1x`).
 * **Necessidade Real:** Permitir que $N$ parcelas vencidas (ex.: 4 parcelas de R\$ 25,00 = R\$ 100,00) sejam renegociadas com a possibilidade de **valor de Entrada no ato** (opcional, pago no balcão ou boleto imediato) + parcelamento do saldo restante em $M$ novas parcelas de acordo (ex.: entrada de R\$ 20,00 + saldo de R\$ 80,00 em 3x, ou sem entrada em 3x de R\$ 33,34 + 2x R\$ 33,33, podendo ter valores que não são múltiplos das parcelas originais, além de juros ou descontos).
 * **Regra de Arredondamento / Sobra de Centavos (Diferença na 1ª Parcela do Parcelamento):** Quando a divisão do saldo parcelado ($V_{\text{parcelado}} = V_{\text{total}} - V_{\text{entrada}}$) por $M$ parcelas gerar sobra/resíduo de centavos ($V_{\text{base}} = \text{TRUNC}(V_{\text{parcelado}} / M,\; 2)$ e $\text{sobra} = V_{\text{parcelado}} - (M \times V_{\text{base}})$), **essa diferença entra obrigatoriamente na 1ª parcela do parcelamento (`REN 01/M`)** ($V_1 = V_{\text{base}} + \text{sobra}$ e $V_{2\dots M} = V_{\text{base}}$), garantindo que Entrada + soma das $M$ parcelas fechem 100% com o valor negociado sem perda de centavos.
-* **Ação no Schema e Ciclo de Vida das Parcelas Originais vs. Acordo:**
-  * Criar estrutura de vínculo `N:M` (ex.: tabela `renegociacoes` + `renegociacao_itens` ligando as $N$ parcelas originais ao carnê/parcelas do acordo).
+* **Ação no Schema e Ciclo de Vida das Parcelas Originais vs. Acordo (Bloco 4 — Especificação Fechada):**
+  * **`renegociacoes`:** `id BIGSERIAL PK`, `public_id UUID NOT NULL DEFAULT gen_random_uuid() UNIQUE`, `num_adesao INTEGER NOT NULL REFERENCES adesoes(numero)`, `unidade_id INTEGER NOT NULL REFERENCES unidades(id)` *(preenchida automaticamente pela unidade ativa do usuário no ato do acordo, preservando histórico caso o colaborador mude de filial)*, `carne_acordo_numero INTEGER NOT NULL REFERENCES carnes(numero)`, `data_acordo DATE NOT NULL DEFAULT CURRENT_DATE`, `valor_original_total NUMERIC(12,2) NOT NULL CHECK (> 0)`, `valor_desconto NUMERIC(12,2) NOT NULL DEFAULT 0.00 CHECK (>= 0)`, `valor_acrescimo NUMERIC(12,2) NOT NULL DEFAULT 0.00 CHECK (>= 0)`, `valor_negociado_total NUMERIC(12,2) NOT NULL CHECK (> 0)`, `valor_entrada NUMERIC(12,2) NOT NULL DEFAULT 0.00 CHECK (>= 0)`, `quantidade_parcelas SMALLINT NOT NULL CHECK (>= 1)`, `status status_renegociacao_enum NOT NULL DEFAULT 'EM_ANDAMENTO'` (`EM_ANDAMENTO`, `QUITADO`, `CANCELADO`), `autorizacao_excecao_id BIGINT REFERENCES autorizacoes_financeiras_excecao(id)`, `documento_emitido_id BIGINT REFERENCES documentos_emitidos(id)`, `observacoes TEXT`, `quitado_em TIMESTAMPTZ`, `cancelado_em TIMESTAMPTZ`, `motivo_cancelamento TEXT`, `created_at`, `updated_at`, `created_by`, `updated_by`.
+  * **`renegociacao_itens` *(tabela pura de ligação, sem `public_id`)*:** `renegociacao_id BIGINT NOT NULL REFERENCES renegociacoes(id) ON DELETE CASCADE`, `parcela_original_id BIGINT NOT NULL REFERENCES parcelas(id)`, `valor_original_parcela NUMERIC(12,2) NOT NULL CHECK (>= 0)`, `created_at`, `created_by`, `PRIMARY KEY (renegociacao_id, parcela_original_id)`. *(A coluna `parcelas.parcela_consolidadora_id` permanece restrita à cascata da parcela `'UNICA'`.)*
   * **No momento em que o acordo é firmado:** As $N$ parcelas originais recebem baixa técnica interna de substituição com **`valor_pago = 0.00`** e **`situacao_parcela = 'RENEGOCIADA'`** (`origem_baixa = 'RENEGOCIACAO'`), saindo da fila de cobrança interna sem inflar o caixa — **PORÉM permanecem quietas no banco (NÃO enviar liquidação nem pedido de baixa CNAB `'02'` para o Sicoob enquanto o acordo estiver em andamento!)**. As parcelas do acordo (entrada opcional + $M$ parcelas `REN 01/M..M/M`) nascem com **`tipo_parcela = 'ACORDO_RENEGOCIACAO'`**, **`situacao_parcela = 'ABERTA'`**, `nosso_numero` próprio, registro CNAB e baixa automática pelo retorno bancário.
   * **No momento em que o cliente quita a última parcela do acordo:** As $N$ parcelas originais vinculadas àquele acordo têm seu status atualizado automaticamente de **`'RENEGOCIADA'`** para **`'QUITADA_POR_ACORDO'`** (permanecendo sempre com **`valor_pago = 0.00`** para jamais duplicar o caixa) — e **somente nesse momento** as originais que ainda estiverem `REGISTRADO` no banco são liberadas para a fila de **Pedido de Baixa `'02'`**.
   * **Quebra de acordo (acordo sobre acordo) e cancelamento por engano:** Se o cliente atrasar parcelas de um acordo em andamento, o acordo permanece aberto; se retornar depois, um **novo acordo** pode englobar as parcelas abertas do acordo anterior + quaisquer outras parcelas vencidas. Se um acordo foi lançado por engano e **nenhuma parcela dele foi paga**, pode ser cancelado/desfeito (cancelando as parcelas `REN` — enviando `'02'` se já registradas — e devolvendo as originais para `'ABERTA'`).
@@ -132,7 +134,7 @@
 * **Descoberta Crítica sobre o Legado:** No sistema legado, a tabela `CONVENIOS` (`COD_CONVENIO` `0..19`) **nunca foi usada para comissionados** — ela já armazena na prática a **Matriz (`JUIZ DE FORA`, ID `4`) e todas as Filiais**.
 * **Estrutura Unificada (Decisão Final):**
   * **Remover a antiga tabela `convenios` (cadastrantes/filiais)** e **renomear/transformar `empresas` em `unidades`** (uma única tabela contendo Matriz + Filiais, identificada por `eh_matriz BOOLEAN NOT NULL DEFAULT FALSE`, onde `JUIZ DE FORA` é `TRUE` e concentra CNPJ oficial, Razão Social, Nome Fantasia e Logomarca SVG para boletos/relatórios, além de **`ativo BOOLEAN NOT NULL DEFAULT TRUE`** para marcar unidades encerradas como Leopoldina e impedir envio de carnês para unidades inativas). *(Nota: o nome `convenios` foi reaproveitado no Módulo 1 — item `1.25` — exclusivamente para as faixas de preço de atendimento da Rede Credenciada e Clínicas Próprias: Particular, Associado, Parceiro, Prefeitura).*
-  * `contas_cobranca` fica vinculada à unidade matriz (ou à tabela `unidades`), pois a conta bancária é única na matriz.
+  * `contas_bancarias` fica vinculada à unidade matriz (ou à tabela `unidades`), pois a conta bancária é única na matriz.
   * `clientes_pj` = **Empresas Clientes** (contratantes para funcionários).
   * **Rede Credenciada / Parceiros:** Modelada integralmente no item **`1.25`** (Módulo 1).
 * **Ação no Schema e ETL:**
@@ -140,9 +142,9 @@
   2. Migrar `CONVENIOS` (`0..19`) diretamente para **`unidades`** preservando os IDs originais, mesclar os dados de `EMPRESA` (CNPJ, Razão Social, Logomarca) no registro matriz (`id = 4` / `JUIZ DE FORA`), **unificar os dois registros de `LEOPOLDINA` (`14` e `15`)** e marcar unidades encerradas (como Leopoldina) com **`ativo = FALSE`** (detalhado também na Seção 2, item 10).
   3. **Substituir todas as referências a `empresas(id)` / `empresa_id` no schema moderno:**
      * `seq_empresa_id` $\to$ `seq_unidade_id` (sincronizada após migração com `MAX(unidades.id) + 1`);
-     * `usuarios.empresa_id` (linha 105) $\to$ `unidade_id` *(aceitando `NULL` para perfis externos)*;
+     * `usuarios.empresa_id` (linha 105) $\to$ `unidade_id` *(aceitando `NULL` para usuários sem vínculo de equipe interna)*;
      * `adesoes.empresa_id` (linha 168) $\to$ `unidade_id`;
-     * `lotes_arquivos.empresa_id` (linha 332) $\to$ `unidade_id` *(com `conta_cobranca_id` nos lotes bancários)*;
+     * `lotes_arquivos.empresa_id` (linha 332) $\to$ `unidade_id` *(com `conta_bancaria_id` nos lotes bancários)*;
      * `fila_segunda_via.empresa_id` (linha 421) $\to$ `unidade_id`.
   4. Padronizar **`unidade_cadastro_id`** (`REFERENCES unidades(id)`) tanto em **`clientes_pf`** (substituindo `convenio_id`) quanto em **`clientes_pj`** (preenchida automaticamente pela unidade do usuário logado no ato do cadastro).
   5. Vincular `usuarios` a `unidade_id` e adicionar `unidade_recebimento_id` (FK -> `unidades.id`) em `parcelas`.
@@ -151,26 +153,30 @@
 ---
 
 ### 1.8 Refatoração de `unidades` (ex-`empresas`): Separação da Central de Cobrança e Gestão de Planos/Adicionais
-* **Decisões na Tabela `unidades` (Matriz/Filiais):**
-  * **Exclusividade do Administrador Master:** O cadastro/gestão de unidades e o upload da logomarca institucional (em formato **SVG**, armazenada no **Storage em nuvem** via `logomarca_storage_key`, substituindo `logomarca_bytes BYTEA`) são ações exclusivas do perfil **`ADMINISTRADOR_MASTER`**.
-  * **Status da Unidade (`ativo`):** Incluir **`ativo BOOLEAN NOT NULL DEFAULT TRUE`** para marcar unidades encerradas (como Leopoldina) como inativas, evitando que o sistema sugira enviar carnês ou operar novos cadastros em unidades inativas.
-  * **Remover `data_proxima_geracao_carne` (`DATA_ARQ`):** O lembrete quinzenal legado foi descartado por decisão de negócio (ignorar `EMPRESAS.DATA_ARQ` no ETL).
-  * **Responsável pela Unidade:** Adicionar **`responsavel_usuario_id BIGINT REFERENCES usuarios(id)`** (opcional) para vincular cada matriz/filial ao login do usuário responsável por ela.
-  * **Preservação de IDs no Módulo 1:** Como o Módulo 1 (Rede Credenciada) entrará em produção antes da migração do legado (`ABAC.FDB`), as unidades já devem ser cadastradas preservando os mesmos IDs do antigo `CONVENIOS` (`0..19`, sendo `4 = JUIZ DE FORA`) para garantir encaixe sem conflitos no ETL futuro.
-  * **Dividir nome em `razao_social` + `nome_fantasia` (e/ou `nome` da unidade):**
-    * No ETL, `EMPRESAS.NOME_EMPRESA` migra para `razao_social` da unidade matriz (`eh_matriz = TRUE`).
-    * Nos layouts posicionais e CNAB 240 (Header de `REMADESAO`, `REMESSA` e `CNAB 240`), utilizar **`razao_social`** da unidade matriz (nome oficial atrelado ao CNPJ do cedente).
-    * Na interface web e relatórios PDF, utilizar `COALESCE(nome_fantasia, razao_social)`.
-* **Nova Tabela `contas_cobranca` (Central de Contas Bancárias — Preparada para Cobrança e Futuro Módulo Financeiro/Extratos):**
-  * Extrair os dados bancários da antiga tabela `empresas` para tabela própria vinculada à matriz (`codigo_banco`, `agencia`, `dv_agencia`, `conta`, `dv_conta`, `ativo`, `created_by`, `updated_by`), deixando os **parâmetros específicos de cobrança/boletos como OPCIONAIS** (`habilitada_cobranca`, `codigo_cedente`, `carteira`, `modalidade`, `percentual_multa`, `juros_mora_dia`, `nsa_sequencial`, `eh_padrao_cobranca`) — permitindo cadastrar tanto contas emissoras de boleto (ex.: Sicoob `756`) quanto contas correntes/históricas (ex.: Caixa `104`, contas de movimentação/futuros extratos bancários).
-  * **Regra da Conta Padrão de Cobrança:** Apenas contas com os parâmetros obrigatórios de cobrança preenchidos podem ser selecionadas na geração de carnês/boletos. Deve existir uma conta marcada como **padrão** (`eh_padrao_cobranca = TRUE`, usada por padrão na pré-seleção de lotes, cobranças individuais, renegociações e futura API no ato da adesão), com **trava obrigatória proibindo desativar a conta padrão antes de definir outra conta válida como padrão**.
-  * **Preparação Futura para API Bancária (`API_SICOOB_V3`):** Prever coluna `modo_integracao` (`CNAB_240` [padrão inicial] ou `API_SICOOB_V3`) e campos opcionais (`numero_cliente_sicoob`, `numero_contrato_cobranca`), mantendo credenciais/certificado e-CNPJ fora do banco (cofre de segredos).
-  * **Extinguir `banco_cobranca_enum` e REMOVER banco do cadastro do cliente:** Não haverá mais coluna de banco/conta em `clientes_pf` nem em `clientes_pj` (a conta é escolhida na geração da remessa/carnê ou herdada da conta padrão); manter **`conta_cobranca_id REFERENCES contas_cobranca(id)`** apenas em **`parcelas`** e **`lotes_arquivos`** bancários.
-* **Novas Tabelas de Gestão de Planos, Combos, Benefícios Adicionais e Parâmetros Administrativos:**
-  * Extrair os preços únicos (`valor_base_plano_pf`, `valor_adicional_dependente_pf`, `desconto_parcela_unica_percent`) da antiga tabela `empresas`.
-  * Criar **`planos`**: cadastro de planos (ex.: *Básico*, *Bronze*, *Plus*), contendo `plano_base_id` (opcional -> `planos(id)`, quando o plano é um pacote montado sobre um plano base), `valor_titular`, `valor_dependente`, **`valor_taxa_adesao`** (matrícula), **`valor_taxa_reativacao`** (retorno de ex-cliente), **`valor_taxa_manutencao_anual`** (nomenclatura oficial que substitui o antigo *"acréscimo de renovação"*, representando a taxa anual cobrada a partir do 2º carnê PF na parcela `'01/12'` e na `'UNICA'`, **sem desconto** na cota única: `UNICA = (mensalidade * 12 * 0,80) + taxa_manutencao`), `desconto_parcela_unica_percent`, `ativo`, `created_by`, `updated_by`. Na criação de pacotes, o sistema soma `plano_base + adicionais` como **sugestão**, permitindo ao Administrador definir um preço final fechado diferente (ex.: desconto de combo).
-  * Criar **`beneficios_adicionais`** (ex.: *Seguro Funeral*, *Seguro Casa*, *Cuidado Pet*) e **`plano_beneficios_inclusos`** (N:M ligando quais adicionais já vêm embutidos em um plano pacote), além do vínculo avulso **`cliente_beneficios_adicionais`** (N:M com o cliente), permitindo tanto **pacotes prontos** quanto **plano base + benefícios agregados**.
-  * Criar **`configuracoes_sistema`** (área administrativa): armazena parâmetros globais de negócio que não devem ficar soltos na tela do operador, como **`max_parcelas_aberto_renovacao`** (tolerância de parcelas vencidas na renovação de carnês), **`janela_renovacao_carne_dias`** (default `60`), **taxas padrão separadas para PF e PJ** (Taxa de Adesão, Taxa de Reativação e Taxa de Manutenção Anual — sendo que no PF campanhas de isenção zeram temporariamente o valor para `0,00` aqui, e no PJ os valores configurados incidem **por funcionário** como tabela base negociável) e os parâmetros de cobrança de 2ª via (**`cobrar_segunda_via_carne`** `BOOLEAN DEFAULT FALSE`, **`valor_segunda_via_carne`** `NUMERIC(12,2) DEFAULT 0.00`, **`cobrar_segunda_via_cartao`** `BOOLEAN DEFAULT FALSE`, **`valor_segunda_via_cartao`** `NUMERIC(12,2) DEFAULT 0.00`).
+* **Decisões na Tabela `unidades` (Matriz/Filiais — Especificação Fechada):**
+  * **Exclusividade:** O cadastro/gestão de unidades e o upload da logomarca institucional em **SVG** (`logomarca_storage_key` no Storage em nuvem, substituindo `logomarca_bytes BYTEA`) ficam protegidos pela permissão `unidades.gerenciar` (padrão: apenas `ADMINISTRADOR_MASTER`).
+  * **Preservação de IDs no Módulo 1:** Como o Módulo 1 (Rede Credenciada) entrará em produção antes da migração do legado (`ABAC.FDB`), as unidades já devem ser cadastradas preservando os mesmos IDs do antigo `CONVENIOS` (`0..19`, sendo `4 = JUIZ DE FORA`). `EMPRESAS.DATA_ARQ` é descartado no ETL.
+  * **Colunas Fechadas de `unidades`:**
+    * `id INTEGER PRIMARY KEY DEFAULT nextval('seq_unidade_id')`, **`public_id UUID NOT NULL DEFAULT gen_random_uuid() UNIQUE`**, `eh_matriz BOOLEAN NOT NULL DEFAULT FALSE`, `nome VARCHAR(100) NOT NULL`, `razao_social VARCHAR(120)` *(obrigatória na Matriz — usada no Header do CNAB 240)*, `nome_fantasia VARCHAR(120)` *(UI/PDF usa `COALESCE(nome_fantasia, razao_social, nome)`)*, `cnpj VARCHAR(14)` *(obrigatório na Matriz; opcional em filiais)*, `logomarca_storage_key VARCHAR(500)`, `endereco VARCHAR(120)` *(obrigatório na Matriz)*, `end_numero VARCHAR(15)`, `complemento VARCHAR(60)`, `bairro VARCHAR(60)`, `cidade VARCHAR(60)`, `estado CHAR(2)`, `cep VARCHAR(8)`, **`telefone1 VARCHAR(15)`**, **`telefone1_whatsapp BOOLEAN NOT NULL DEFAULT FALSE`**, **`telefone2 VARCHAR(15)`**, **`telefone2_whatsapp BOOLEAN NOT NULL DEFAULT FALSE`** *(apenas 2 telefones)*, `email VARCHAR(120)`, `responsavel_usuario_id BIGINT REFERENCES usuarios(id)`, `ativo BOOLEAN NOT NULL DEFAULT TRUE` *(ex.: Leopoldina `FALSE`)*, `created_at`, `updated_at`, `created_by`, `updated_by`.
+  * **Travas:** Índice único parcial `WHERE eh_matriz = TRUE` (no máximo 1 Matriz); `CHECK (NOT eh_matriz OR (ativo = TRUE AND cnpj IS NOT NULL AND razao_social IS NOT NULL AND endereco IS NOT NULL))`.
+* **Nova Tabela `contas_bancarias` *(ex-`contas_cobranca` — Bloco 2, Especificação Fechada)*:**
+  * Extrai os dados bancários da antiga `empresas` para tabela própria preparada tanto para **cobrança bancária** (CNAB 240 / futura API Sicoob v3 com QR Code Pix) quanto para o **futuro Módulo Financeiro / Importação de Extratos**.
+  * **Colunas Fechadas de `contas_bancarias`:**
+    * `id BIGSERIAL PK`, `public_id UUID NOT NULL DEFAULT gen_random_uuid() UNIQUE`, `unidade_id INTEGER NOT NULL REFERENCES unidades(id)`, `descricao VARCHAR(100) NOT NULL`, `codigo_banco VARCHAR(3) NOT NULL`, `nome_banco VARCHAR(60) NOT NULL`, `agencia VARCHAR(6) NOT NULL`, `dv_agencia VARCHAR(2)`, `conta VARCHAR(15) NOT NULL`, `dv_conta VARCHAR(2)`, `tipo_conta tipo_conta_bancaria_enum NOT NULL DEFAULT 'CORRENTE'` (`CORRENTE`, `POUPANCA`, `PAGAMENTO`), **`tipo_chave_pix tipo_chave_pix_enum`** (`CPF`, `CNPJ`, `EMAIL`, `TELEFONE`, `ALEATORIA`), **`chave_pix VARCHAR(120)`** *(com trava exigindo ambos preenchidos ou ambos nulos)*;
+    * **Bloco Opcional de Cobrança / Boletos:** `habilitada_cobranca BOOLEAN NOT NULL DEFAULT FALSE`, `eh_padrao_cobranca BOOLEAN NOT NULL DEFAULT FALSE`, `codigo_cedente VARCHAR(15)`, `carteira VARCHAR(5)`, `modalidade VARCHAR(5)`, `tipo_formulario_sicoob CHAR(1) DEFAULT '3'`, `especie_documento VARCHAR(4) NOT NULL DEFAULT 'DS'`, `aceite BOOLEAN NOT NULL DEFAULT FALSE`, `percentual_multa NUMERIC(5,2) NOT NULL DEFAULT 0.00`, `juros_mora_dia NUMERIC(10,2) NOT NULL DEFAULT 0.00`, `nsa_sequencial INTEGER NOT NULL DEFAULT 0`, `modo_integracao modo_integracao_banco_enum NOT NULL DEFAULT 'CNAB_240'` (`CNAB_240`, `API_SICOOB_V3`), **`cadastrar_pix_api BOOLEAN NOT NULL DEFAULT TRUE`** *(ativa QR Code Pix nos boletos via API v3)*, `numero_cliente_sicoob VARCHAR(30)`, `numero_contrato_cobranca VARCHAR(30)`, `apelido_credencial_cofre VARCHAR(80)` *(etiqueta de referência ao cofre de segredos do servidor — certificado e-CNPJ e senhas nunca ficam no banco)*, `ativo BOOLEAN NOT NULL DEFAULT TRUE`, `created_at`, `updated_at`, `created_by`, `updated_by`. *(Sem `dias_baixa_automatica`, pois o Sicoob já aplica baixa compulsória após 180 dias do vencimento.)*
+  * **Travas:** `UNIQUE (codigo_banco, agencia, conta)`; índice único parcial `WHERE eh_padrao_cobranca = TRUE` (no máximo 1 conta padrão); `CHECK (NOT eh_padrao_cobranca OR (ativo = TRUE AND habilitada_cobranca = TRUE))` (proíbe desativar a padrão antes de eleger outra); `CHECK (NOT habilitada_cobranca OR (codigo_cedente IS NOT NULL AND carteira IS NOT NULL AND modalidade IS NOT NULL))`; `CHECK ((chave_pix IS NULL) = (tipo_chave_pix IS NULL))`.
+  * **Extinguir `banco_cobranca_enum` e REMOVER banco do cadastro do cliente:** Não haverá mais coluna de banco/conta em `clientes_pf` nem em `clientes_pj`; manter **`conta_bancaria_id REFERENCES contas_bancarias(id)`** apenas em **`parcelas`** e **`lotes_arquivos`** bancários.
+* **Novas Tabelas de Gestão de Planos, Benefícios Adicionais e Configurações Globais (Bloco 3 — Especificação Fechada):**
+  * Extrair os preços antigos da tabela `empresas`. **Decisão fechada sobre taxas:** como as taxas (Adesão, Reativação e Manutenção Anual) custeiam carnê e carteirinhas igualmente para todos os planos, elas ficam **centralizadas exclusivamente em `configuracoes_sistema`** (separadas para PF e PJ), **sem** repetir colunas de taxa em `planos`.
+  * **`planos`:** `id BIGSERIAL PK`, `public_id UUID NOT NULL DEFAULT gen_random_uuid() UNIQUE`, `nome VARCHAR(100) NOT NULL UNIQUE`, `descricao TEXT`, `plano_base_id BIGINT REFERENCES planos(id)` *(opcional p/ combos; UI sugere soma mas permite preço fechado)*, `valor_titular NUMERIC(12,2) NOT NULL CHECK (>= 0)`, `valor_dependente NUMERIC(12,2) NOT NULL CHECK (>= 0)`, `desconto_parcela_unica_percent NUMERIC(5,2) NOT NULL DEFAULT 20.00 CHECK (BETWEEN 0 AND 100)`, `disponivel_pf BOOLEAN NOT NULL DEFAULT TRUE`, `disponivel_pj BOOLEAN NOT NULL DEFAULT TRUE`, `ativo BOOLEAN NOT NULL DEFAULT TRUE`, `created_at`, `updated_at`, `created_by`, `updated_by`.
+  * **`beneficios_adicionais`:** `id BIGSERIAL PK`, `public_id UUID NOT NULL DEFAULT gen_random_uuid() UNIQUE`, `nome VARCHAR(100) NOT NULL UNIQUE`, `descricao TEXT`, `valor_mensal_titular NUMERIC(12,2) NOT NULL DEFAULT 0.00 CHECK (>= 0)`, `valor_mensal_dependente NUMERIC(12,2) NOT NULL DEFAULT 0.00 CHECK (>= 0)`, `exige_dados_completos_dependente BOOLEAN NOT NULL DEFAULT FALSE` *(ex.: Seguro Funeral obriga CPF, estado civil, sexo e nascimento do dependente)*, `ativo BOOLEAN NOT NULL DEFAULT TRUE`, `created_at`, `updated_at`, `created_by`, `updated_by`.
+  * **5 Tabelas de Ligação de Benefícios *(sem `public_id`)*:**
+    1. `plano_beneficios_inclusos` (`plano_id`, `beneficio_adicional_id`, `created_at`, `created_by` — PK composta);
+    2. `cliente_pf_beneficios_adicionais` (`id`, `cliente_pf_numero`, `beneficio_adicional_id`, `valor_contratado`, `ativo`, `data_inclusao`, `data_exclusao`, auditoria);
+    3. `dependente_pf_beneficios_adicionais` (`id`, `dependente_pf_id`, `beneficio_adicional_id`, `valor_contratado`, `ativo`, `data_inclusao`, `data_exclusao`, auditoria);
+    4. `funcionario_pj_beneficios_adicionais` (`id`, `funcionario_pj_id`, `beneficio_adicional_id`, `valor_contratado`, `ativo`, `data_inclusao`, `data_exclusao`, auditoria);
+    5. `dependente_func_pj_beneficios_adicionais` (`id`, `dependente_func_pj_id`, `beneficio_adicional_id`, `valor_contratado`, `ativo`, `data_inclusao`, `data_exclusao`, auditoria).
+  * **`configuracoes_sistema` *(linha única global `id = 1`, sem `public_id`)*:** `id SMALLINT PRIMARY KEY DEFAULT 1 CHECK (id = 1)`, **`plano_padrao_pf_id BIGINT REFERENCES planos(id)`** *(pré-selecionado/assumido em novos cadastros PF; proibido inativar plano enquanto for padrão)*, **`plano_padrao_pj_id BIGINT REFERENCES planos(id)`** *(sugerido em novos cadastros PJ; proibido inativar enquanto for padrão)*, `taxa_adesao_pf NUMERIC(12,2) NOT NULL DEFAULT 0.00`, `taxa_reativacao_pf NUMERIC(12,2) NOT NULL DEFAULT 0.00`, `taxa_manutencao_anual_pf NUMERIC(12,2) NOT NULL DEFAULT 12.00`, `taxa_adesao_pj NUMERIC(12,2) NOT NULL DEFAULT 0.00`, `taxa_reativacao_pj NUMERIC(12,2) NOT NULL DEFAULT 0.00`, `taxa_manutencao_anual_pj NUMERIC(12,2) NOT NULL DEFAULT 0.00`, `max_parcelas_aberto_renovacao SMALLINT NOT NULL DEFAULT 0`, `janela_renovacao_carne_dias SMALLINT NOT NULL DEFAULT 60`, **`dias_alerta_carne_na_unidade SMALLINT NOT NULL DEFAULT 7`**, **`dias_alerta_apos_aviso_carne SMALLINT NOT NULL DEFAULT 7`**, **`dias_sugerir_correios_carne SMALLINT NOT NULL DEFAULT 30`**, **`dias_alerta_vencimento_carne_nao_entregue SMALLINT NOT NULL DEFAULT 5`**, `cobrar_segunda_via_carne BOOLEAN NOT NULL DEFAULT FALSE`, `valor_segunda_via_carne NUMERIC(12,2) NOT NULL DEFAULT 0.00`, `cobrar_segunda_via_cartao BOOLEAN NOT NULL DEFAULT FALSE`, `valor_segunda_via_cartao NUMERIC(12,2) NOT NULL DEFAULT 0.00`, `updated_at`, `updated_by`.
 
 ---
 
@@ -180,40 +186,32 @@
 
 ---
 
-### 1.10 Arquitetura Completa de Usuários, 2FA Obrigatório e Matriz RBAC Dinâmica por Unidade (Fechada)
-* **Substituição Completa do Modelo Legado:** Eliminar as 18 colunas booleanas fixas da tabela `usuarios` e adotar arquitetura moderna baseada em **Perfis-Modelo editáveis + Catálogo de Permissões + Matriz Independente por Unidade**.
-* **Autenticação, 2FA Obrigatório e Recuperação de Senha:**
-  * **2FA Obrigatório para TODOS** (equipe interna e todos os portais externos): colunas em `usuarios` (`dois_fatores_tipo`, `dois_fatores_segredo_criptografado`, `dois_fatores_configurado_em`, `codigos_recuperacao_hash`), além de **`trocar_senha_proximo_login BOOLEAN NOT NULL DEFAULT FALSE`**, `created_by` e `updated_by`. Usuários não podem desativar o próprio 2FA; perda de celular é tratada via reset por quem tiver permissão de gerenciar usuários.
-  * **Nova Tabela `usuarios_tokens_seguranca`:** Armazena o **hash** de códigos/tokens temporários de uso único e validade curta (`RECUPERACAO_SENHA`, `CODIGO_2FA_EMAIL`, `VERIFICACAO_EMAIL`), com `expira_em`, `tentativas`, `utilizado_em` e `ip_origem`.
-  * **Direitos básicos de todo usuário interno (não viram chavinha na matriz):** login com 2FA, alterar/recuperar própria senha, consultar "Colinha de Códigos" (`1..6`), alternar unidade ativa e consultar listas de unidades/planos/taxas para atendimento.
-* **Perfis de Acesso (`tipo_usuario_enum` + Tabela Editável `perfis_modelo`):**
-  * **Equipe Interna (acessa área administrativa — usa Matriz RBAC):**
-    * Tabela **`perfis_modelo`** + **`perfil_modelo_permissoes`** gerenciável na Área de Segurança (o `ADMINISTRADOR_MASTER` pode criar novos perfis, ativar/desativar e alterar as permissões padrão de cada perfil). Nasce com 4 perfis padrão: **`ADMINISTRADOR_MASTER`** *(protegido contra desativação/trancamento)*, **`ADMINISTRADOR`**, **`GERENTE`** e **`OPERADOR`**.
-    * **Selo Inteligente (`Perfil` vs. `Perfil (Alterado)` + Auto-Detecção):** Guarda `perfil_modelo_id` (último perfil-base selecionado). Se alguma chavinha do usuário divergir do padrão do perfil-base, exibe **`<Perfil> (Alterado)`**; se após edições o conjunto coincidir 100% com outro perfil ativo, o sistema **reconhece automaticamente** e exibe aquele perfil sem *"Alterado"*.
-  * **7 Perfis Externos (Portais/App — 100% isolados, SEM acesso à matriz interna):**
-    1. `ASSOCIADO_PF` $\to$ `cliente_pf_numero REFERENCES clientes_pf(numero)`
-    2. `DEPENDENTE_PF` $\to$ `dependente_pf_id REFERENCES dependentes_pf(id)`
-    3. `EMPRESA_PJ` $\to$ `contato_pj_id REFERENCES clientes_pj_contatos(id)`
-    4. `FUNCIONARIO_PJ` $\to$ `funcionario_pj_id REFERENCES funcionarios_pj(id)`
-    5. `DEPENDENTE_PJ` $\to$ `dependente_func_pj_id REFERENCES dependentes_func_pj(id)`
-    6. `PARCEIRO_PF` $\to$ `parceiro_id REFERENCES parceiros(id)` (autônomo — vê apenas ele/consultório)
-    7. `PARCEIRO_PJ` $\to$ `parceiro_id REFERENCES parceiros(id)` (clínica/rede — vê filiais, profissionais, contatos, tabelas)
-    * *Trava de Isolamento + RLS:* `CHECK` garantindo que todo login externo tenha exatamente 1 vínculo preenchido, reforçado por *Row-Level Security* no PostgreSQL e guarda no backend.
-* **Escopo de Unidades e Matriz Independente (`permissoes_catalogo`, `usuario_unidades_acesso`, `usuario_unidade_permissoes`):**
-  * `usuarios.unidade_id` (`REFERENCES unidades(id)` — obrigatório para equipe interna, `NULL` para externos): unidade principal de trabalho (carimba cadastros e recebimentos).
-  * `usuarios.acesso_todas_unidades BOOLEAN NOT NULL DEFAULT FALSE` e **`usuarios.espelhar_permissoes_unidades BOOLEAN NOT NULL DEFAULT TRUE`** (nasce **LIGADA** para configurar tudo que é comum uma única vez; ao desligar, preserva as permissões copiadas em cada filial para ajustes individuais via botões deslizantes `on/off`).
-  * **`usuario_unidades_acesso`**: quais unidades específicas um Gerente/Operador acessa quando `acesso_todas_unidades = FALSE`.
-  * **`permissoes_catalogo`** (9 Áreas / 60 chavinhas binárias `SIM`/`NÃO`, 100% mutáveis pelo Master — incluindo a nova chavinha `parceiros.ativar_assinatura` para ativar parceiro pós-assinatura de contrato/LGPD):
+### 1.10 Arquitetura Completa de Identidade Única (`usuarios`), Vínculos/Papéis (`usuario_vinculos_acesso`), 2FA Obrigatório e Matriz RBAC Dinâmica por Unidade (Bloco 7 + Etapa 4 — Fechado)
+* **Substituição Completa do Modelo Legado:** Eliminar as 18 colunas booleanas fixas da tabela `usuarios` e adotar arquitetura moderna de **Identidade Única por CPF (1 pessoa humana = 1 único login)** + **Seletor/Troca de Área (estilo "Mercado Livre")** + **Perfis-Modelo editáveis + Catálogo de Permissões com Hierarquia + Matriz Independente por Unidade**.
+* **Especificação Fechada das 7 Tabelas de Segurança e Identidade Única:**
+  1. **`perfis_modelo`:** `id BIGSERIAL PK`, `public_id UUID NOT NULL DEFAULT gen_random_uuid() UNIQUE`, `codigo VARCHAR(60) NOT NULL UNIQUE`, `nome VARCHAR(80) NOT NULL UNIQUE`, `descricao TEXT`, `acesso_todas_unidades_padrao BOOLEAN NOT NULL DEFAULT FALSE`, `eh_master_sistema BOOLEAN NOT NULL DEFAULT FALSE` *(blinda `ADMINISTRADOR_MASTER`: sempre acesso total em todas as unidades, impossível desativar ou restringir filial por acidente)*, `ativo BOOLEAN NOT NULL DEFAULT TRUE`, `created_at`, `updated_at`, `created_by`, `updated_by`. Nasce com 4 perfis padrão: `ADMINISTRADOR_MASTER` (blindado), `ADMINISTRADOR`, `GERENTE` e `OPERADOR` — podendo o Master criar, ativar/desativar e alterar livremente outros perfis-modelo na Área de Segurança.
+  2. **`permissoes_catalogo`:** `id BIGSERIAL PK`, `codigo VARCHAR(80) NOT NULL UNIQUE` *(formato `area.acao`, ex.: `clientes_pf.cancelar_com_debitos`)*, `area VARCHAR(60) NOT NULL`, `nome VARCHAR(120) NOT NULL`, `descricao TEXT`, **`permissao_pai_id BIGINT REFERENCES permissoes_catalogo(id)`** *(**Hierarquia Obrigatória no Backend e na UI:** ao ligar uma permissão filha — ex.: Editar ou Excluir — o sistema liga automaticamente todas as permissões pré-requisito acima dela [ex.: Visualizar / Editar]; ao desligar uma pai [ex.: Visualizar], desliga automaticamente as dependentes abaixo dela, impedindo combinações absurdas como editar sem visualizar)*, `escopo_global BOOLEAN NOT NULL DEFAULT FALSE`, `ativo BOOLEAN NOT NULL DEFAULT TRUE`. *(Mais a tabela pura de ligação **`perfil_modelo_permissoes`** [`perfil_modelo_id`, `permissao_id`] sem `public_id`.)*
+  3. **`usuarios` *(Identidade Única da Pessoa Física — sem colunas de vínculos externos soltas)*:** `id BIGSERIAL PK`, `public_id UUID NOT NULL DEFAULT gen_random_uuid() UNIQUE`, **`eh_usuario_sistema BOOLEAN NOT NULL DEFAULT FALSE`** *(`TRUE` exclusivamente para contas técnicas bloqueadas para login humano como `MIGRACAO_LEGADO` e `INTEGRACAO_API_SICOOB`)*, **`cpf VARCHAR(11) UNIQUE`** *(somente dígitos, validado Módulo 11 — garante **1 pessoa humana = 1 único login**; aceita `NULL` apenas para contas `eh_usuario_sistema = TRUE` e na transição temporária dos 5 operadores legados até preenchimento obrigatório no 1º acesso)*, `nome VARCHAR(100) NOT NULL`, **`apelido VARCHAR(50) NOT NULL`** *(único case-insensitive via `UNIQUE (LOWER(apelido))`)*, **`email VARCHAR(150)`** *(único case-insensitive quando preenchido via `UNIQUE (LOWER(email)) WHERE email IS NOT NULL`)*, **`senha_hash VARCHAR(255) NOT NULL`**, `trocar_senha_proximo_login BOOLEAN NOT NULL DEFAULT FALSE`, `dois_fatores_tipo tipo_2fa_enum NOT NULL DEFAULT 'APP_AUTHENTICATOR'` (`APP_AUTHENTICATOR`, `EMAIL` — **2FA Obrigatório para TODOS**, sem opção de desligar; perda de celular tratada via reset administrativo), `dois_fatores_segredo_criptografado TEXT`, `dois_fatores_configurado_em TIMESTAMPTZ`, `codigos_recuperacao_hash JSONB`, `unidade_id INTEGER REFERENCES unidades(id)` *(unidade padrão quando possuir vínculo `EQUIPE_INTERNA`)*, `perfil_modelo_id BIGINT REFERENCES perfis_modelo(id)` *(último molde escolhido p/ Equipe Interna: selo `GERENTE`, `GERENTE (Alterado)` e reconhecimento automático se coincidir 100% com outro perfil ativo)*, `acesso_todas_unidades BOOLEAN NOT NULL DEFAULT FALSE`, `espelhar_permissoes_unidades BOOLEAN NOT NULL DEFAULT TRUE` *(nasce LIGADA; ao desligar preserva cópia em cada filial p/ edição independente)*, `ativo BOOLEAN NOT NULL DEFAULT TRUE`, `bloqueado_ate TIMESTAMPTZ`, `tentativas_login_falhas SMALLINT NOT NULL DEFAULT 0`, `ultimo_login_em TIMESTAMPTZ`, `created_at`, `updated_at`, `created_by`, `updated_by`.
+     * **Login Flexível (3 Portas para a Mesma Conta):** A tela de login aceita **CPF** OU **Apelido (`apelido`)** OU **E-mail (`email`)** + Senha + **2FA obrigatório**.
+  4. **`usuario_vinculos_acesso` *(61ª Tabela — Papéis/Áreas do Login, Troca de Contexto e Gestão Individual de Representantes de Parceiros/Empresas)*:**
+     * **Colunas Fechadas:** `id BIGSERIAL PK`, `public_id UUID NOT NULL DEFAULT gen_random_uuid() UNIQUE`, `usuario_id BIGINT NOT NULL REFERENCES usuarios(id)`, `tipo_vinculo tipo_vinculo_acesso_enum NOT NULL` (`EQUIPE_INTERNA`, `ASSOCIADO_PF`, `DEPENDENTE_PF`, `EMPRESA_PJ`, `FUNCIONARIO_PJ`, `DEPENDENTE_PJ`, `PARCEIRO_PF`, `PARCEIRO_PJ`), **`papel_externo papel_externo_enum`** (`ADMIN_CONTA`, `OPERADOR_CONTA` — usado em `PARCEIRO_PF`, `PARCEIRO_PJ` e `EMPRESA_PJ` para permitir que o dono/administrador da clínica ou empresa cadastre e revogue acessos individuais de suas recepcionistas/colaboradores sem jamais compartilhar senha, separando 100% a auditoria por CPF/pessoa física; `NULL` para demais vínculos), `cliente_pf_numero INTEGER REFERENCES clientes_pf(numero)`, `dependente_pf_id INTEGER REFERENCES dependentes_pf(id)`, `cliente_pj_numero INTEGER REFERENCES clientes_pj(numero)`, `contato_pj_id BIGINT REFERENCES clientes_pj_contatos(id)` *(opcional complementar para vínculo `EMPRESA_PJ`)*, `funcionario_pj_id INTEGER REFERENCES funcionarios_pj(id)`, `dependente_func_pj_id INTEGER REFERENCES dependentes_func_pj(id)`, `parceiro_id BIGINT REFERENCES parceiros(id)`, **`ativo BOOLEAN NOT NULL DEFAULT TRUE`**, **`revogado_em TIMESTAMPTZ`**, **`revogado_por_usuario_id BIGINT REFERENCES usuarios(id)`**, **`created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()`**, **`updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()`**, **`created_by BIGINT REFERENCES usuarios(id)`**, **`updated_by BIGINT REFERENCES usuarios(id)`**.
+     * **Travas e Rastreabilidade Total de Vínculo/Revogação:** `CHECK` garantindo exatamente o ponteiro correspondente a cada `tipo_vinculo` (e nenhum ponteiro preenchido para `EQUIPE_INTERNA`); `CHECK (ativo = TRUE OR revogado_em IS NOT NULL)` — registrando com precisão forense **quando e por quem** cada login recebeu determinado papel (`created_at` / `created_by`), qualquer ajuste (`updated_at` / `updated_by`) e **quando e por quem** perdeu o vínculo (`ativo = FALSE`, `revogado_em`, `revogado_por_usuario_id`), espelhado nos eventos `VINCULO_ACESSO_CRIADO` e `VINCULO_ACESSO_REVOGADO` de `auditoria_eventos`.
+     * **Experiência de Troca de Área/Conta (estilo "Mercado Livre") e Isolamento Estrito:** Se o usuário possuir apenas **1 vínculo ativo**, entra diretamente na sua área após login + 2FA; se possuir **2 ou mais vínculos ativos** (ex.: Colaborador da Associação + Associado PF + Representante de um Parceiro), o sistema exibe logo após o login a tela **"Em qual área você deseja entrar?"** e, já logado, oferece no menu do perfil o botão **"Trocar Área / Conta"** para alternar sem fazer logout. O `vinculo_acesso_id` ativo vai carimbado no token JWT/sessão e é enforçado pelo **backend** e pelo **RLS do PostgreSQL**, isolando completamente cada contexto (na área de Associado ou Parceiro nunca acessa dados da Equipe Interna e vice-versa).
+  5. **`usuario_unidades_acesso` *(sem `public_id`)*:** `usuario_id`, `unidade_id`, `created_at`, `created_by` — PK composta `(usuario_id, unidade_id)` *(aplicável quando possui vínculo `EQUIPE_INTERNA`)*.
+  6. **`usuario_unidade_permissoes` *(sem `public_id`)*:** `id BIGSERIAL PK`, `usuario_id`, `unidade_id` *(NULL p/ permissões globais ou replicação ligada; ID da filial quando replicação desligada)*, `permissao_id`, `permitido BOOLEAN NOT NULL DEFAULT TRUE`, `updated_at`, `updated_by` — `UNIQUE NULLS NOT DISTINCT (usuario_id, unidade_id, permissao_id)`.
+  7. **`usuarios_tokens_seguranca` *(sem `public_id`)*:** `id BIGSERIAL PK`, `usuario_id`, `tipo_token tipo_token_seguranca_enum NOT NULL` (`RECUPERACAO_SENHA`, `CODIGO_2FA_EMAIL`, `VERIFICACAO_EMAIL`), `token_hash VARCHAR(255) NOT NULL` *(hash irreversível de **código de 8 dígitos** enviado por e-mail, nunca salvo em texto puro)*, `expira_em TIMESTAMPTZ NOT NULL`, `tentativas SMALLINT NOT NULL DEFAULT 0`, `utilizado_em TIMESTAMPTZ`, `ip_origem INET`, `created_at`.
+* **Direitos básicos de todo usuário interno (não viram chavinha na matriz):** login com 2FA obrigatório, alterar/recuperar própria senha, ver códigos de emergência 2FA, consultar "Colinha de Códigos" (`1..6`), alternar unidade ativa e consultar listas de unidades/planos/taxas para atendimento.
+* **Catálogo das 60 Chavinhas (`permissoes_catalogo` — 9 Áreas, todas `SIM`/`NÃO` e 100% mutáveis pelo Master, com hierarquia `permissao_pai_id`):**
     1. *Usuários, Segurança e Configurações Globais (7):* `usuarios.gerenciar_comuns`, `usuarios.gerenciar_admins_seguranca` (inclui criar/editar/ativar `perfis_modelo`), `unidades.gerenciar`, `contas_bancarias.gerenciar`, `planos_beneficios.gerenciar`, `configuracoes_taxas.gerenciar`, `tipos_documento.gerenciar`;
     2. *Clientes PF e Dependentes (10):* `clientes_pf.visualizar`, `clientes_pf.cadastrar_editar`, `clientes_pf.alterar_cpf_nome`*, `clientes_pf.transferir_unidade`, `clientes_pf.inativar_dependente`, `clientes_pf.reverter_exclusao_dependente`, `clientes_pf.cancelar_sem_debitos`, `clientes_pf.cancelar_com_debitos`*, `clientes_pf.reativar`, `clientes_pf.reverter_cancelamento`;
     3. *Clientes PJ, Funcionários e Dependentes (9):* `clientes_pj.visualizar`, `clientes_pj.cadastrar_editar`, `clientes_pj.alterar_doc_nome`*, `clientes_pj.negociar_taxas`*, `clientes_pj.transferir_unidade`, `clientes_pj.cancelar_sem_debitos`, `clientes_pj.cancelar_com_debitos`*, `clientes_pj.reativar`, `clientes_pj.reverter_exclusao_cancelamento`;
     4. *Documentos e Protocolos (4):* `documentos.visualizar_anexar`, `documentos.inativar_anexo`, `solicitacoes.abrir_visualizar`, `solicitacoes.aprovar_rejeitar`;
-    5. *Carnês PF, Faturamento PJ e 2ª Via (6):* `carnes.visualizar_baixar_pdfs`, `carnes.gerar_lote_pf`, `carnes.gerenciar_fila_manual`, `carnes.anular_carne`, `faturamento_pj.gerar`, `segunda_via.solicitar_emitir`;
+    5. *Carnês PF, Faturamento PJ e 2ª Via (6):* `carnes.visualizar_baixar_pdfs` *(inclui controle/baixa de entrega de carnês e registro de contatos)*, `carnes.gerar_lote_pf`, `carnes.gerenciar_fila_manual`, `carnes.anular_carne`, `faturamento_pj.gerar`, `segunda_via.solicitar_emitir`;
     6. *Cobrança Bancária CNAB / API (3):* `cobranca.consultar`, `cobranca.gerar_remessas`, `cobranca.importar_retorno`;
     7. *Baixas, Estornos, Cortesias, Antecipados e Renegociações (8):* `financeiro.consultar_parcelas`, `financeiro.baixa_manual_antecipado`, `financeiro.estornar_baixa`, `financeiro.cortesia_isencao`*, `financeiro.abatimento_manual`*, `renegociacao.criar_sem_desconto`, `renegociacao.autorizar_desconto_perdao`*, `renegociacao.cancelar_acordo`;
     8. *Rede Credenciada / Parceiros — Módulo 1 (8):* `parceiros.visualizar_guia`, `parceiros.cadastrar_editar`, `parceiros.ativar_assinatura` (confirmar assinatura de contrato/LGPD saindo de `PRE_CADASTRO` para `ATIVO`), `parceiros.gerenciar_precadastros`, `parceiros.editar_precos`, `parceiros.gerenciar_destaques`, `parceiros.inativar_documento`, `parceiros.destravar_crm`;
     9. *Relatórios, Auditoria e Painel de Aprovações (5):* `relatorios.operacionais`, `relatorios.financeiros`, `relatorios.exportar`, `auditoria.consultar`, `aprovacoes.painel_remoto`.
-  * *Desvio no Backend para Modal de Superior (`*`):* Na matriz toda chavinha é apenas `SIM`/`NÃO`. Quando uma rotina marcada com `*` (`alterar_cpf_nome`, `alterar_doc_nome`, `cancelar_com_debitos`, `negociar_taxas`, `cortesia_isencao`, `abatimento_manual`, `autorizar_desconto_perdao`) for acionada por usuário com `NÃO`, o backend aciona o **Modal de Autorização de Superior** (presencial com senha do gerente ou aprovação/código remoto); nas demais chavinhas sem `*`, bloqueia definitivamente com aviso de falta de permissão.
+  * *Desvio no Backend para Modal de Superior (`*`):* Na matriz toda chavinha é apenas `SIM`/`NÃO`. Quando uma rotina marcada com `*` (`alterar_cpf_nome`, `alterar_doc_nome`, `cancelar_com_debitos`, `negociar_taxas`, `cortesia_isencao`, `abatimento_manual`, `autorizar_desconto_perdao`) for acionada por usuário com `NÃO`, o backend aciona o **Modal de Autorização de Superior** (presencial com senha do gerente ou aprovação/código remoto de 8 dígitos); nas demais chavinhas sem `*`, bloqueia definitivamente com aviso de falta de permissão.
 
 ---
 
@@ -231,8 +229,8 @@
 ### 1.12 Refatoração da Tabela `clientes_pf` e Nova Tabela `historico_contratos`
 * **Unidade, Plano e Remoção do Banco no Cadastro:**
   * `convenio_id` $\to$ **`unidade_cadastro_id`** (`REFERENCES unidades(id)` — mesmo nome padronizado em `clientes_pj`).
-  * **Remover `banco_cobranca`:** O cliente PF não fica mais vinculado a um banco fixo em seu cadastro — a conta bancária é escolhida na geração da remessa/carnê (com a conta padrão pré-selecionada) e carimbada apenas na parcela (`parcelas.conta_cobranca_id`).
-  * Adicionar **`plano_id`** (`REFERENCES planos(id)`), mantendo **`valor_plano`** como valor mensal consolidado vigente do associado (`plano + adicionais + dependentes`, ou valor histórico migrado), além da tabela N:M `cliente_beneficios_adicionais`.
+  * **Remover `banco_cobranca`:** O cliente PF não fica mais vinculado a um banco fixo em seu cadastro — a conta bancária é escolhida na geração da remessa/carnê (com a conta padrão pré-selecionada) e carimbada apenas na parcela (`parcelas.conta_bancaria_id`).
+  * Adicionar **`plano_id`** (`REFERENCES planos(id)`), mantendo **`valor_plano`** como valor mensal consolidado vigente do associado (`plano + adicionais + dependentes`, ou valor histórico migrado), além da tabela N:M `cliente_pf_beneficios_adicionais`.
   * **Fluxo Pré-Cadastro $\to$ Confirmado:** Prever `cadastro_confirmado BOOLEAN NOT NULL DEFAULT TRUE` (no sistema novo, nasce `FALSE` durante o pré-cadastro para impressão da ficha e conferência presencial, permitindo correção livre de qualquer campo pelo operador; após confirmado como `TRUE`, alterar `cpf` ou `nome` exige justificativa obrigatória + aprovação de superior).
   * **Taxas no PF:** **Não** adicionar colunas individuais de isenção/desconto de taxas em `clientes_pf` (PF segue sempre os valores oficiais configurados no plano/administração; campanhas temporárias de isenção são feitas configurando a taxa para `0,00` na área administrativa). Manter apenas `isento_taxa_proxima_renovacao BOOLEAN NOT NULL DEFAULT FALSE` (para isenção técnica do 1º carnê pós-reativação).
 * **Estado Civil e Sexo / Gênero:**
@@ -243,7 +241,7 @@
 * **Dia de Vencimento:** Regra de negócio para novos cadastros restrita a **`5, 10, 15, 20, 25`** (validar na migração se existem dias diferentes no legado antes de impor `CHECK IN (5,10,15,20,25)` no banco).
 * **Ciclo de Vida, Linha do Tempo (`historico_contratos`) e Auditoria:**
   * Manter `data_inscricao`, `data_cancelamento`, `motivo_cancelamento` e adicionar **`data_reativacao`** (representando o último evento atual na ficha);
-  * Criar tabela dedicada **`historico_contratos`** (Opção A aprovada) para registrar a linha do tempo limpa de grandes marcos contratuais (**Adesão, Cancelamento, Reativação** — tanto PF quanto PJ — com `num_adesao`, tipo do evento, data, motivo e `created_by`), facilitando a exibição direta na ficha do cliente sem misturar com o log técnico de `auditoria_eventos`;
+  * Criar tabela dedicada **`historico_contratos`** (Bloco 5 — Especificação Fechada, sem `public_id`): `id BIGSERIAL PK`, `num_adesao INTEGER NOT NULL REFERENCES adesoes(numero)`, `unidade_id INTEGER REFERENCES unidades(id)`, `tipo_evento tipo_evento_contrato_enum NOT NULL` (`ADESAO`, `CANCELAMENTO`, `REATIVACAO`, `REVERSAO_CANCELAMENTO`, `INATIVACAO`), `data_evento DATE NOT NULL DEFAULT CURRENT_DATE`, `motivo TEXT`, `autorizacao_excecao_id BIGINT REFERENCES autorizacoes_financeiras_excecao(id)`, `documento_emitido_id BIGINT REFERENCES documentos_emitidos(id)`, `created_at`, `created_by` — linha do tempo limpa para PF e PJ exibida diretamente na ficha 360º do cliente sem misturar com `auditoria_eventos`;
   * `updated_at` e **`updated_by`** guardam a última alteração; o histórico completo de todas as edições de campos fica em `auditoria_eventos`;
   * Adicionar **`created_by`** e **`updated_by`**.
 
@@ -287,32 +285,32 @@
 
 ---
 
-### 1.16 Novas Tabelas `documentos_adesao`, `documentos_emitidos` e Cadastro Unificado `tipos_documento`
+### 1.16 Novas Tabelas `documentos_adesao`, `documentos_emitidos` e Cadastro Unificado `tipos_documento` (Bloco 6 — Fechado)
 * **Separação Clara (Anexos Digitalizados vs. Documentos Gerados pelo Sistema):**
-  1. **`documentos_adesao` (Anexos Digitalizados/Recebidos):** Metadados e ponteiros no Storage (nunca `BYTEA`) de arquivos trazidos/escaneados (CNH, CPF, comprovante, ou a versão assinada de um documento emitido). Campos: `id`, `num_adesao` (`REFERENCES adesoes(numero)`), **`tipo_documento_id` (`REFERENCES tipos_documento(id)`)**, `nome_arquivo`, `mime_type`, `tamanho_bytes`, `storage_key`, `sha256_hash`, `observacao`, `ativo BOOLEAN NOT NULL DEFAULT TRUE`, `created_at`, `created_by`.
-  2. **`documentos_emitidos` (Documentos Oficiais Gerados pelo Sistema):** Registra com **numeração oficial única** todo documento gerado pelo sistema (Ficha de Adesão, Contrato de Adesão, Formulário de Inclusão/Exclusão de Dependente, Termo de Cancelamento, Termo de Reativação, Contrato de Renegociação, Contrato de Credenciamento / Termo LGPD de Parceiro — **nunca** arquivos externos como CNH). Campos previstos: `id`, `numero_documento` (sequencial oficial), `tipo_documento_id` (`REFERENCES tipos_documento(id)`), `unidade_id`, `num_adesao` (opcional -> `adesoes.numero`), `parceiro_id` (opcional -> `parceiros.id`), `dados_snapshot JSONB` (foto congelada dos dados usados na emissão para reimpressão fiel), `storage_key` (PDF gerado), `status` (`GERADO`, `AGUARDANDO_ASSINATURA`, `ASSINADO_ANEXADO`, `CANCELADO`), `documento_adesao_assinado_id` / `parceiro_documento_assinado_id` (elo opcional para a versão escaneada e assinada, viabilizando relatório de pendências de assinatura e visão 360º do cliente/portal), `created_at`, `created_by`.
-* **Cadastro Único Global `tipos_documento` (Exclusivo do `ADMINISTRADOR_MASTER` por padrão):** Uma única tabela gerenciada na Área Administrativa atendendo **Parceiros, Clientes PF e Clientes PJ** (com escopo de aplicação, flag `eh_gerado_pelo_sistema` e `permite_guia_publico`).
+  1. **`documentos_adesao` (Anexos Digitalizados/Recebidos):** Metadados e ponteiros no Storage (nunca `BYTEA`) de arquivos trazidos/escaneados (CNH, CPF, comprovante, ou a versão assinada de um documento emitido). Colunas: `id BIGSERIAL PK`, `public_id UUID NOT NULL DEFAULT gen_random_uuid() UNIQUE`, `num_adesao INTEGER NOT NULL REFERENCES adesoes(numero)`, **`tipo_documento_id BIGINT NOT NULL REFERENCES tipos_documento(id)`**, `nome_arquivo VARCHAR(255) NOT NULL`, `mime_type VARCHAR(100) NOT NULL`, `tamanho_bytes BIGINT NOT NULL CHECK (> 0)`, `storage_key VARCHAR(500) NOT NULL UNIQUE`, `sha256_hash CHAR(64) NOT NULL`, `observacao TEXT`, `ativo BOOLEAN NOT NULL DEFAULT TRUE`, `created_at`, `created_by`.
+  2. **`documentos_emitidos` (Documentos Oficiais Gerados pelo Sistema — Especificação Fechada):** Registra com **numeração oficial única** todo documento gerado pelo sistema (Ficha de Adesão, Contrato de Adesão, Formulário de Inclusão/Exclusão de Dependente, Termo de Cancelamento, Termo de Reativação, Contrato de Renegociação, Contrato de Credenciamento / Termo LGPD de Parceiro — **nunca** arquivos externos como CNH). Colunas: `id BIGSERIAL PK`, `public_id UUID NOT NULL DEFAULT gen_random_uuid() UNIQUE`, `numero_documento BIGINT NOT NULL UNIQUE DEFAULT nextval('seq_documento_emitido_numero')`, `tipo_documento_id BIGINT NOT NULL REFERENCES tipos_documento(id)`, `unidade_id INTEGER NOT NULL REFERENCES unidades(id)`, `num_adesao INTEGER REFERENCES adesoes(numero)`, `parceiro_id BIGINT REFERENCES parceiros(id)`, `dados_snapshot JSONB NOT NULL`, `storage_key VARCHAR(500)`, `status status_documento_emitido_enum NOT NULL DEFAULT 'AGUARDANDO_ASSINATURA'` (`GERADO`, `AGUARDANDO_ASSINATURA`, `ASSINADO_ANEXADO`, `CANCELADO`), `documento_adesao_assinado_id BIGINT REFERENCES documentos_adesao(id)`, `parceiro_documento_assinado_id BIGINT REFERENCES parceiros_documentos(id)`, `observacoes TEXT`, `created_at`, `updated_at`, `created_by`, `updated_by`. **Trava fechada:** `CHECK ((num_adesao IS NOT NULL) <> (parceiro_id IS NOT NULL))` — todo documento emitido pertence **ou** a um cliente (`num_adesao`) **ou** a um parceiro (`parceiro_id`), nunca aos dois e nunca sem dono (formulários em branco para ação externa são apenas PDFs-modelo sem numeração).
+* **Cadastro Único Global `tipos_documento` (Especificação Fechada — Exclusivo do `ADMINISTRADOR_MASTER` por padrão):**
+  * Colunas: `id BIGSERIAL PK`, `public_id UUID NOT NULL DEFAULT gen_random_uuid() UNIQUE`, `codigo VARCHAR(100) NOT NULL UNIQUE` *(gerado automaticamente a partir do `nome` substituindo espaços por `_`, maiúsculas sem acento/cedilha)*, `nome VARCHAR(100) NOT NULL UNIQUE`, `descricao TEXT`, `aplica_cliente_pf BOOLEAN NOT NULL DEFAULT FALSE`, `aplica_cliente_pj BOOLEAN NOT NULL DEFAULT FALSE`, `aplica_parceiro BOOLEAN NOT NULL DEFAULT FALSE`, `eh_gerado_pelo_sistema BOOLEAN NOT NULL DEFAULT FALSE`, `permite_guia_publico BOOLEAN NOT NULL DEFAULT FALSE`, `ativo BOOLEAN NOT NULL DEFAULT TRUE`, `created_at`, `updated_at`, `created_by`, `updated_by`. *(Sem coluna `ordem` — ordenação alfabética natural por `nome`!)*
+  * Trava: `CHECK (aplica_cliente_pf OR aplica_cliente_pj OR aplica_parceiro)`.
 * **Regra de Segurança Inegociável (Validação de Cabeçalho e Zero Execução no Servidor):**
   * **Verificação de Assinatura Binária (*Magic Bytes*):** Todo documento importado deve ter seu cabeçalho binário inspecionado pelo backend para confirmar que o conteúdo real condiz com a extensão e o `mime_type` permitidos (lista fechada segura, ex.: PDF, JPG, PNG), rejeitando arquivos disfarçados, extensões duplas, executáveis ou scripts.
   * **Armazenamento Isolado e Sem Execução:** Nenhum documento anexado (`documentos_adesao`, `parceiros_documentos`, logomarcas ou banners) é lido, interpretado ou executado pelo servidor — é tratado como blob binário opaco, gravado com `storage_key` aleatório (UUID) em Storage externo isolado (nunca em diretório executável), com limite de tamanho, registro de `sha256_hash` e entrega segura (`X-Content-Type-Options: nosniff` e `Content-Disposition`).
 
 ---
 
-### 1.17 Substituição dos Arquivos `.TXT` de Gráfica por PDFs Diretos (`lotes_arquivos`)
+### 1.17 Substituição dos Arquivos `.TXT` de Gráfica por PDFs Diretos (`lotes_arquivos` e `lotes_geracao_carnes` — Bloco 5)
 * **Decisão Operacional:** Os antigos arquivos `.TXT` de gráfica (`REMESSA_CARNE_PF_TXT`, `REMESSA_BOLETO_PJ_TXT`, `SEG_VIA_CARNE_TXT`, `SEG_VIA_CARTAO_TXT`) serão substituídos pela geração direta de **3 PDFs** no sistema (Carnês com imposição 3-por-página, Etiquetas de Correios e Dados Variáveis de Carteirinhas).
-* **Ação no Schema:**
-  * Atualizar `tipo_lote_arquivo_enum` para contemplar os lotes em PDF gerados pelo sistema (armazenados em `lotes_arquivos` no Storage) junto aos lotes CNAB 240 e planilhas Excel;
-  * Padronizar **`usuario_id` $\to$ `created_by`** em `lotes_arquivos` (mantendo o mesmo padrão de autoria de todo o sistema), além de `empresa_id` $\to$ `unidade_id` e vínculo com `conta_cobranca_id` nos lotes bancários;
-  * Permitir **`valor_total` `NULL`** em `lotes_arquivos` (para lotes não-financeiros como etiquetas de correio e carteirinhas);
-  * **Nova Tabela `lotes_geracao_carnes` (Agrupamento dos 3 PDFs por Rodada):** Como cada rodada de geração de carnês produz **3 PDFs** (Carnês, Etiquetas dos Correios e Carteirinhas), criar tabela `lotes_geracao_carnes` concentrando o número da rodada, data/unidade e os ponteiros para os 3 registros correspondentes em `lotes_arquivos` (`arquivo_carnes_pdf_id`, `arquivo_etiquetas_pdf_id`, `arquivo_carteirinhas_pdf_id`), de modo que cada carnê em `carnes` aponte apenas para `lote_geracao_id` (limpo e sem sobrecarregar `carnes`).
-  * **Remover `conteudo_arquivo BYTEA`** de `lotes_arquivos`, utilizando exclusivamente **`storage_uri`** (Storage em nuvem) para não sobrecarregar o banco de dados.
+* **Colunas Fechadas de `lotes_arquivos` (Armário Central de Arquivos no Storage — sem `BYTEA`):**
+  * `id BIGSERIAL PK`, `public_id UUID NOT NULL DEFAULT gen_random_uuid() UNIQUE`, `unidade_id INTEGER NOT NULL REFERENCES unidades(id)`, `conta_bancaria_id BIGINT REFERENCES contas_bancarias(id)` *(para CNAB `.REM`/`.RET`)*, `tipo_lote tipo_lote_arquivo_enum NOT NULL` (`PDF_CARNES_PF`, `PDF_ETIQUETAS_CORREIOS`, `PDF_CARTEIRINHAS`, `PDF_FATURA_PJ`, `PDF_SEG_VIA_CARNE`, `PDF_SEG_VIA_CARTAO`, `CNAB240_SICOOB_REMESSA_ENTRADA`, `CNAB240_SICOOB_REMESSA_BAIXA`, `CNAB240_SICOOB_REMESSA_ABATIMENTO`, `CNAB240_SICOOB_RETORNO`, `CNAB240_CAIXA_RETORNO`, `IMPORTACAO_PLANILHA_BAIXA`), `numero_remessa INTEGER`, `nome_arquivo VARCHAR(255) NOT NULL`, `hash_sha256 CHAR(64) NOT NULL`, `tamanho_bytes BIGINT NOT NULL`, **`quantidade_registros INTEGER NOT NULL DEFAULT 0`** *(sempre **itens úteis de negócio**: CNAB Remessa = nº de boletos/Segmentos `P`; CNAB Retorno = nº de boletos/pares `T+U` ou `G`; Planilha = nº de pagamentos válidos; PDFs = nº de carnês / faturas PJ / etiquetas / carteirinhas — total bruto de linhas do arquivo CNAB vai em `resumo_processamento`)*, `valor_total NUMERIC(15,2)` *(permite `NULL` p/ etiquetas e carteirinhas)*, `storage_uri VARCHAR(500) NOT NULL`, `resumo_processamento JSONB`, `created_at`, `created_by`.
+* **Colunas Fechadas de `lotes_geracao_carnes` (Pasta da Rodada que Agrupa os 3 PDFs):**
+  * `id BIGSERIAL PK`, `public_id UUID NOT NULL DEFAULT gen_random_uuid() UNIQUE`, `numero_remessa INTEGER NOT NULL UNIQUE` *(continua numeração histórica das remessas)*, `unidade_id INTEGER NOT NULL REFERENCES unidades(id)`, `conta_bancaria_id BIGINT NOT NULL REFERENCES contas_bancarias(id)`, `data_geracao DATE NOT NULL DEFAULT CURRENT_DATE`, `selecao_manual BOOLEAN NOT NULL DEFAULT FALSE`, `quantidade_carnes INTEGER NOT NULL DEFAULT 0`, `quantidade_parcelas INTEGER NOT NULL DEFAULT 0`, `quantidade_bloqueados INTEGER NOT NULL DEFAULT 0`, `arquivo_carnes_pdf_id BIGINT REFERENCES lotes_arquivos(id)`, `arquivo_etiquetas_pdf_id BIGINT REFERENCES lotes_arquivos(id)`, `arquivo_carteirinhas_pdf_id BIGINT REFERENCES lotes_arquivos(id)`, `resumo_json JSONB`, `created_at`, `created_by`.
 * **Pendência Futura:** Definir comportamento da imposição 3-por-página quando a quantidade de carnês do lote não for múltipla de 3.
 
 ---
 
-### 1.18 Refatoração da Tabela `clientes_pj` e Nova Tabela `clientes_pj_contatos`
+### 1.18 Refatoração da Tabela `clientes_pj`, `clientes_pj_contatos` e `clientes_pj_planos_padrao`
 * **Novas Colunas e Ajustes em `clientes_pj`:**
-  * Adicionar **`unidade_cadastro_id`** (`REFERENCES unidades(id)` — mesmo padrão de `clientes_pf`); **não** vincular conta bancária fixa na empresa PJ (a conta é selecionada no faturamento mensal PJ ou herdada da conta padrão);
+  * Adicionar **`unidade_cadastro_id`** (`REFERENCES unidades(id)` — mesmo padrão de `clientes_pf`) e **`plano_padrao_id BIGINT REFERENCES planos(id)`** *(plano padrão geral da empresa inteira — obrigatório para novas PJs; pré-sugerido a partir de `configuracoes_sistema.plano_padrao_pj_id`)*; **não** vincular conta bancária fixa na empresa PJ (a conta é selecionada no faturamento mensal PJ ou herdada da conta padrão);
   * Adicionar **`cadastro_confirmado BOOLEAN NOT NULL DEFAULT TRUE`** (mesmo fluxo de Pré-Cadastro para conferência $\to$ Confirmação; após confirmado, alterar CNPJ/Razão Social exige justificativa + aprovação de superior);
   * Adicionar **`nome_fantasia`** (`VARCHAR(100)`);
   * Adicionar **Representante Legal:** `representante_legal_nome`, `representante_legal_cpf` (validado Módulo 11), `representante_legal_telefone` + **`representante_legal_telefone_whatsapp BOOLEAN NOT NULL DEFAULT FALSE`**;
@@ -325,6 +323,9 @@
 * **Nova Tabela Auxiliar `clientes_pj_contatos` (Substitui o campo único `contato`):**
   * Permite cadastrar múltiplos contatos por empresa PJ (`+ Adicionar Contato` na UI): `id`, `cliente_pj_numero` (FK -> `clientes_pj.numero`), `nome`, `telefone` (+ `telefone_whatsapp`), `cargo`, `setor` (ex.: Financeiro, RH), `email`, **`responsavel_financeiro BOOLEAN NOT NULL DEFAULT FALSE`** (pode haver 1 ou N marcados; define os destinatários da fatura/boleto mensal), `observacoes`, `ativo`, `created_at`, `updated_at`, `created_by`, `updated_by`.
   * **ETL:** Se `PESSOAJURIDICA.CONTATO` estiver preenchido no legado, migrar como primeiro registro em `clientes_pj_contatos`.
+* **Nova Tabela Auxiliar `clientes_pj_planos_padrao` (Exceções por Setor/Cargo — Bloco 5, Especificação Fechada):**
+  * Colunas: `id BIGSERIAL PK`, `public_id UUID NOT NULL DEFAULT gen_random_uuid() UNIQUE`, `cliente_pj_numero INTEGER NOT NULL REFERENCES clientes_pj(numero)`, `setor VARCHAR(60)`, `cargo VARCHAR(60)`, `plano_id BIGINT NOT NULL REFERENCES planos(id)`, `ativo BOOLEAN NOT NULL DEFAULT TRUE`, `created_at`, `updated_at`, `created_by`, `updated_by`.
+  * Travas: `CHECK (setor IS NOT NULL OR cargo IS NOT NULL)` e `UNIQUE NULLS NOT DISTINCT (cliente_pj_numero, setor, cargo) WHERE ativo = TRUE`. Escada na inclusão de funcionário PJ: **Cargo/Setor específico $\to$ Setor $\to$ `clientes_pj.plano_padrao_id`** (garantindo que nenhum funcionário fique sem plano).
 
 ---
 
@@ -334,9 +335,9 @@
   * **`estado_civil`** e **`sexo`** no mesmo padrão abrangente definido para `clientes_pf` / `dependentes_pf`;
   * Adicionar **`cargo`** e **`setor`** (`VARCHAR(60)`);
   * **Telefones:** Mesmo padrão de `clientes_pf` (`telefone1`, `telefone2`, `telefone3` + flags `*_whatsapp`, migrando `CEL -> 1`, `COMERCIAL -> 2`, `RESIDENCIAL -> 3`);
-  * **Planos, Benefícios e Taxa de Adesão na Próxima Fatura PJ:** Adicionar **`plano_id`** (`REFERENCES planos(id)`), mantendo `valor_plano` calculado/vigente + vínculo N:M `funcionario_pj_beneficios_adicionais` (permitindo configurar planos padrão por empresa/cargo/setor e sobrescrever individualmente) + **`taxa_adesao_faturada BOOLEAN NOT NULL DEFAULT FALSE`** (quando entra novo funcionário PJ no meio do contrato e a empresa PJ não é isenta de taxa de adesão, a taxa entra somada **uma única vez na próxima fatura mensal PJ** e marca `TRUE` para nunca duplicar);
+  * **Planos, Benefícios, Taxa de Adesão e Taxa de Manutenção Anual Individual na Fatura PJ:** Adicionar **`plano_id`** (`REFERENCES planos(id)`), mantendo `valor_plano` calculado/vigente + vínculo N:M `funcionario_pj_beneficios_adicionais` (permitindo configurar planos padrão por empresa/cargo/setor e sobrescrever individualmente) + **`taxa_adesao_faturada BOOLEAN NOT NULL DEFAULT FALSE`** (quando entra novo funcionário PJ no meio do contrato e a empresa PJ não é isenta de taxa de adesão, a taxa entra somada **uma única vez na próxima fatura mensal PJ** e marca `TRUE` para nunca duplicar) + **`data_proxima_manutencao DATE`** (**Modelo A — Aniversário Individual por Funcionário:** nasce preenchida com `data_inscricao + 1 ano` [ou `data_reativacao + 1 ano` em caso de retorno]; a cada faturamento mensal PJ, se `clientes_pj.isento_taxa_manutencao_anual = FALSE` e o funcionário ativo atingir `data_proxima_manutencao <= data_referencia_fatura`, o sistema soma sua taxa de manutenção anual na fatura mensal PJ e avança `data_proxima_manutencao` em **`+1 ano`**, evitando cobrar manutenção de quem acabou de entrar e impedindo cobrança duplicada);
   * **Ciclo de Vida e Auditoria:** Adicionar `data_atualizacao`, `data_cancelamento`, `motivo_cancelamento`, `data_reativacao`, `created_by` e `updated_by`;
-  * **Novos Índices:** Criar índices para **`cpf`** (`WHERE cpf IS NOT NULL`), **`nome` (`GIN gin_trgm_ops`)** e **`telefone1/2/3`** (espelhando `clientes_pf`, para busca rápida e futura Agenda Médica).
+  * **Novos Índices:** Criar índices para **`cpf`** (`WHERE cpf IS NOT NULL`), **`nome` (`GIN gin_trgm_ops`)**, **`telefone1/2/3`** (espelhando `clientes_pf`, para busca rápida e futura Agenda Médica), além de índices parciais de faturamento PJ em **`(cliente_pj_numero) WHERE situacao = 'A' AND taxa_adesao_faturada = FALSE`** e **`(cliente_pj_numero, data_proxima_manutencao) WHERE situacao = 'A'`**.
 * **Nova Tabela Unificada `solicitacoes_movimentacao` (Protocolo de Solicitações PF, Dependentes e PJ):**
   * Generalizar o protocolo de solicitações para atender **todos os públicos** (Empresas PJ, Titulares PF e até **Dependentes PF** solicitando sua própria exclusão do titular) — já preparado para o futuro **aplicativo do associado**:
   * Campos previstos: `id` (protocolo), `num_adesao` (FK -> `adesoes.numero`), `tipo_solicitacao` (`INCLUSAO_DEPENDENTE`, `EXCLUSAO_DEPENDENTE_TITULAR`, `EXCLUSAO_PROPRIO_DEPENDENTE`, `ALTERACAO_DEPENDENTE`, `CANCELAMENTO_PLANO`, `ALTERACAO_PLANO`, `ADESAO_FUNCIONARIO_PJ`, `EXCLUSAO_FUNCIONARIO_PJ`, `OUTRO`), `solicitante_tipo` (`TITULAR_PF`, `DEPENDENTE_PF`, `CONTATO_PJ`, `OPERADOR_INTERNO`), `solicitante_contato_pj_id` (opcional -> `clientes_pj_contatos.id`), `dependente_pf_id` (opcional), `funcionario_pj_id` (opcional), `canal_origem` (`BALCAO`, `APLICATIVO_ASSOCIADO`, `PORTAL_EMPRESA`, `EMAIL`, `WHATSAPP`, `FORMULARIO_ASSINADO`, `TELEFONE`), `data_solicitacao`, `descricao`, **`documento_comprovante_key`** (anexo no Storage: formulário PDF gerado/assinado, print do WhatsApp ou e-mail), `status` (`PENDENTE`, `APROVADA_EXECUTADA`, `REJEITADA`), `executado_por_usuario_id`, `executado_em`, `created_at`, `created_by`.
@@ -354,8 +355,14 @@
 
 ---
 
-### 1.21 Refatoração da Tabela `carnes`
+### 1.21 Refatoração da Tabela `carnes` e Nova Tabela `carnes_entrega_contatos` (Bloco 5 — Fechado)
 * **Auditoria, Agrupamento de PDFs e Anulação de Carnê com Erro:** Adicionar **`created_by BIGINT REFERENCES usuarios(id)`** (além de `created_at`), substituir `lote_arquivo_id` por **`lote_geracao_id BIGINT REFERENCES lotes_geracao_carnes(id)`** (rodada que agrupa os 3 PDFs: Carnês, Etiquetas e Carteirinhas) e incluir controle de anulação (**`cancelado BOOLEAN NOT NULL DEFAULT FALSE`**, `cancelado_em TIMESTAMPTZ`, `cancelado_por_usuario_id`, `motivo_cancelamento`). Ao anular um carnê gerado com erro (ex.: erro de valor), o sistema cancela logicamente suas parcelas abertas (enfileirando baixa `'02'` se já registradas) e garante que o cliente volte a ficar **automaticamente apto na próxima geração** (reabrindo item na `fila_geracao_carnes` com isenção da Taxa de Manutenção preservada se era 1º carnê ou pós-reativação). Na geração de carnês PF, permitir escolher a **conta bancária** e **selecionar todos ou apenas 1/alguns clientes específicos**.
+* **Controle de Entrega de Carnês (Unidade e Correios) em `carnes`:**
+  * `status_entrega status_entrega_carne_enum NOT NULL DEFAULT 'NAO_ENTREGUE'` (`NAO_ENTREGUE`, `NA_UNIDADE`, `ENTREGUE_BALCAO`, `ENVIADO_CORREIOS`, `DEVOLVIDO_CORREIOS`);
+  * `data_chegada_unidade DATE`, `data_entrega_envio DATE`, `retirado_por_tipo tipo_retirada_carne_enum` (`TITULAR`, `DEPENDENTE`, `TERCEIRO`), `retirado_por_dependente_id INTEGER REFERENCES dependentes_pf(id)`, `entregue_para_nome VARCHAR(100)` *(UI: combobox listando Titular + Dependentes, aceitando digitação livre para Terceiro)*, `entregue_para_cpf VARCHAR(11)` *(opcional quando Terceiro retirar; validado se preenchido)*, `codigo_postagem_correios VARCHAR(60)`, `entrega_registrada_por_usuario_id BIGINT REFERENCES usuarios(id)`.
+* **Nova Tabela `carnes_entrega_contatos` *(Histórico de Avisos/Ocorrências da Entrega — sem `public_id`)*:**
+  * `id BIGSERIAL PK`, `carne_numero INTEGER NOT NULL REFERENCES carnes(numero)`, `canal_contato canal_contato_entrega_enum NOT NULL` (`WHATSAPP`, `TELEFONE`, `PRESENCIAL`, `CORREIOS`, `OUTRO`), `tipo_ocorrencia tipo_ocorrencia_entrega_enum NOT NULL` (`AVISO_DISPONIVEL`, `LEMBRETE_RETIRADA`, `ENVIO_SEGUNDA_VIA_WHATSAPP`, `DEVOLUCAO_CORREIOS`, `OUTRO`), `observacao TEXT NOT NULL`, `created_at`, `created_by`.
+  * Alimenta a rotina automática de alertas configurável em `configuracoes_sistema` (`7` dias na unidade, `7` dias após último aviso, `30` dias p/ sugerir Correios/WhatsApp e `5` dias antes do vencimento de boleto com carnê não entregue p/ disparo de 2ª via no WhatsApp).
 * **Quantidade Real de Parcelas (`13`) e `tipo_carne`:**
   * No legado (`CARNE.NUM_PARC`), o sistema gravava `12` para carnês PF (apesar de gerar `13` registros em `PARCELAS`: `ÚNICA` + `01/12`..`12/12`) e usava `NUM_PARC = 12` para detectar renovações.
   * No sistema novo, gravar a quantidade **real** de parcelas geradas em `num_parcelas` (`13` para carnê PF, `1` para adesão/reativação/PJ, `M` para renegociação parcelada) e adicionar **`tipo_carne`** (`CARNE_PF`, `BOLETO_PJ`, `ADESAO`, `REATIVACAO`, `RENEGOCIACAO`, `SEGUNDA_VIA`) para distinguir claramente um carnê anual de um acordo parcelado ou cobrança de 2ª via (e na migração do legado, mapear `NUM_PARC = 12` para `tipo_carne = 'CARNE_PF'`).
@@ -372,7 +379,7 @@
   * Adicionar **`numero_documento_boleto VARCHAR(15)`** ("foto congelada" imutável do `Nº do Documento` impresso no boleto/CNAB) e **`valor_taxa_manutencao_embutida NUMERIC(12, 2) NOT NULL DEFAULT 0.00`**;
   * **Trava Anti-Data Futura:** Na camada de negócio e no banco (`CHECK (data_pagamento IS NULL OR data_pagamento <= CURRENT_DATE)`), **nunca aceitar data de pagamento futura** (evitando carnês deslocados para anos futuros por erro de digitação).
 * **`id_parc`:** Ampliar de `VARCHAR(10)` para **`VARCHAR(15)`** (mantido como rótulo visual impresso no boleto/carnê, sem acento e em maiúsculas). Para carnês PF de `13` registros (`num_parcelas = 13`), manter obrigatoriamente a numeração **`'UNICA'`** e **`'01/12'` a `'12/12'`**. Para parcelas de renegociação parcelada, adotar o padrão **`'REN 01/04'`** (e `'ENTRADA'` quando houver entrada), além de `'ADESAO'`, `'REATIVACAO'`, `'MANUTENCAO'`, `'01/01'` (PJ) e `'DEBIT'` (legado 1x).
-* **Conta Bancária de Origem (`conta_cobranca_id`):** Adicionar **`conta_cobranca_id REFERENCES contas_cobranca(id)`** em `parcelas` (obrigatório em novos títulos no sistema web; na migração do legado vincula às **duas contas reais** — Caixa `104` e Sicoob `756` — conforme regra da Seção 2, item 14).
+* **Conta Bancária de Origem (`conta_bancaria_id`):** Adicionar **`conta_bancaria_id REFERENCES contas_bancarias(id)`** em `parcelas` (obrigatório em novos títulos no sistema web; na migração do legado vincula às **duas contas reais** — Caixa `104` e Sicoob `756` — conforme regra da Seção 2, item 14).
 * **Baixa por Leitor de Código de Barras e Estorno Pós-Baixa Bancária:**
   * Indexar `parcelas.codigo_barras` (`WHERE codigo_barras IS NOT NULL`) para baixa instantânea via **leitor de código de barras** (além da busca por cadastro/nome/CPF e `nosso_numero`);
   * **Estorno de baixa após `'02'` já enviada/confirmada no banco:** como um Nosso Número baixado (`'09'`) não pode ser reativado no Sicoob, o sistema mantém a parcela original preservada como `CANCELADA`/`BAIXADO` (guardando o Nosso Número histórico intacto) e gera automaticamente uma **nova parcela substituta** com **novo `nosso_numero`**, status `NAO_REGISTRADO` e `situacao_parcela = 'ABERTA'` para novo registro e 2ª via!
@@ -420,25 +427,28 @@
 ---
 
 ### 1.24 Padronização da Tabela `auditoria_eventos`
-* **Auditoria:** Padronizar **`usuario_id` $\to$ `created_by`** (e atualizar o índice `idx_auditoria_usuario` para usar `created_by`).
+* **Auditoria e Contexto de Atuação:** Padronizar **`usuario_id` $\to$ `created_by`** (atualizando `idx_auditoria_usuario` para `created_by`) e adicionar coluna opcional **`vinculo_acesso_id BIGINT REFERENCES usuario_vinculos_acesso(id)`** para registrar exatamente sob qual papel/contexto (ex.: Equipe Interna, Parceiro X, Empresa PJ Y ou Associado PF) a pessoa realizou a ação.
 * **Filtros Obrigatórios e Índices de Consulta (`/auditoria`):**
-  * Suportar pesquisa combinada por **data**, **intervalo de data** (`created_at`), **login (usuário)** (`created_by` vinculado a `usuarios.apelido`), **tipo de evento** (`acao`) e **entidade** (`entidade` / `entidade_id`).
+  * Suportar pesquisa combinada por **data**, **intervalo de data** (`created_at`), **login (usuário)** (`created_by` vinculado a `usuarios.apelido` / `cpf`), **contexto/papel** (`vinculo_acesso_id`), **tipo de evento** (`acao`) e **entidade** (`entidade` / `entidade_id`).
   * Além de `idx_auditoria_entidade (entidade, entidade_id, created_at DESC)` e `idx_auditoria_usuario (created_by, created_at DESC)`, adicionar:
     * **`idx_auditoria_created_at`** em `(created_at DESC)` para buscas globais por data ou intervalo de datas;
-    * **`idx_auditoria_acao`** em `(acao, created_at DESC)` para buscas por tipo de evento no período.
-  * **Dicionário Oficial de Tipos de Evento (`acao`):**
+    * **`idx_auditoria_acao`** em `(acao, created_at DESC)` para buscas por tipo de evento no período;
+    * **`idx_auditoria_vinculo`** parcial em `(vinculo_acesso_id, created_at DESC) WHERE vinculo_acesso_id IS NOT NULL` para filtrar histórico de um parceiro, empresa PJ ou papel específico.
+  * **Dicionário Oficial de Tipos de Evento (`acao` — 31 Eventos):**
 
 | Categoria | Código (`acao`) | O que Registra e Quando é Disparado |
 |---|---|---|
-| **Segurança e Acesso** | `LOGIN` | Entrada bem-sucedida de qualquer perfil (`ADMINISTRADOR`, `COLABORADOR`, Associado, Dependente, Empresa PJ, Parceiro) |
+| **Segurança e Acesso** | `LOGIN` | Entrada bem-sucedida de qualquer pessoa (via CPF, apelido ou e-mail + 2FA) e seleção/troca de área ativa (`vinculo_acesso_id`) |
 | **Segurança e Acesso** | `LOGOUT` | Saída voluntária ou encerramento de sessão por expiração |
-| **Segurança e Acesso** | `LOGIN_FALHA` | Tentativa de login com usuário/CPF/CNPJ ou senha inválidos (registra `ip_origem` e `user_agent`) |
+| **Segurança e Acesso** | `LOGIN_FALHA` | Tentativa de login com usuário/CPF/e-mail ou senha inválidos (registra `ip_origem` e `user_agent`) |
 | **Segurança e Acesso** | `BLOQUEIO_USUARIO` | Bloqueio automático da conta por tentativas massivas de senha errada ou bloqueio manual pelo Administrador |
 | **Segurança e Acesso** | `BLOQUEIO_IP` | Bloqueio de endereço IP por tentativas massivas, força bruta ou comportamento suspeito |
 | **Segurança e Acesso** | `DESBLOQUEIO_SEGURANCA` | Desbloqueio manual (pelo Administrador) ou automático (após tempo de espera) de usuário ou IP |
 | **Segurança e Acesso** | `SENHA_ALTERADA` | Troca de senha realizada pelo próprio usuário *(sem gravar a senha em texto)* |
 | **Segurança e Acesso** | `SENHA_REDEFINIDA` | Reset/redefinição de senha feito pelo Administrador ou via fluxo de recuperação de senha |
-| **Segurança e Acesso** | `PERMISSAO_ALTERADA` | Alteração de perfil (`role`), unidade(s) autorizada(s) ou permissões RBAC de um usuário |
+| **Segurança e Acesso** | `PERMISSAO_ALTERADA` | Alteração de perfil-modelo, unidade(s) autorizada(s) ou permissões RBAC de um usuário interno |
+| **Segurança e Acesso** | `VINCULO_ACESSO_CRIADO` | Concessão de um novo papel/vínculo em `usuario_vinculos_acesso` (quem vinculou, qual papel/entidade e quando) |
+| **Segurança e Acesso** | `VINCULO_ACESSO_REVOGADO` | Revogação/desativação de um papel/vínculo em `usuario_vinculos_acesso` (quem revogou, qual papel/entidade e quando) |
 | **Segurança e Acesso** | `ACESSO_NEGADO` | Tentativa bloqueada de acessar rota, operação ou registro de outra unidade/titularidade sem permissão |
 | **Cadastro e LGPD** | `CREATE` | Criação de novo registro (cliente, dependente, empresa PJ, plano, parceiro, usuário, etc.) |
 | **Cadastro e LGPD** | `UPDATE` | Edição de registro existente, gravando obrigatoriamente `dados_anteriores` e `dados_novos` |
@@ -473,7 +483,7 @@
 
 ---
 
-#### 1.25.1 Mapa Geral das 18 Tabelas
+#### 1.25.1 Mapa Geral das 18 Tabelas Exclusivas do Módulo + 1 Tabela Global (`tipos_documento`)
 
 | Nº | Bloco | Tabela | Papel Resumido | Visibilidade |
 | :---: | :--- | :--- | :--- | :--- |
@@ -508,7 +518,7 @@
 
 ---
 
-#### 1.25.3 Especificação Detalhada das 18 Tabelas
+#### 1.25.3 Especificação Detalhada das 18 Tabelas Exclusivas + `tipos_documento`
 
 ##### 1. `categorias`
 * **Para que serve:** Agrupa as grandes áreas da rede credenciada (ex.: *Saúde*, *Odontologia*, *Comércio e Serviços*, *Educação*, *Lazer*). **Cadastro livre e gerenciado exclusivamente pelo `ADMINISTRADOR`** (sem `ENUM` fixo).
@@ -637,7 +647,7 @@
 | `tipo_parceiro` | `tipo_parceiro_enum` | `NOT NULL` | `ESTABELECIMENTO_PJ`, `PROFISSIONAL_PF` ou `UNIDADE_PROPRIA` |
 | `unidade_propria_id` | `INTEGER` *(mesmo tipo exato de `unidades.id`)* | Opcional `REFERENCES unidades(id)` | Obrigatório quando `tipo_parceiro = 'UNIDADE_PROPRIA'` (liga à Matriz/Filial da Associação) |
 | `profissional_titular_id` | `BIGINT` | Opcional `REFERENCES profissionais(id)` | Obrigatório quando `tipo_parceiro = 'PROFISSIONAL_PF'` (liga ao cadastro pessoal do autônomo) |
-| `cpf_cnpj` | `VARCHAR(14)` | Opcional | CPF (11) ou CNPJ (14) validado (somente dígitos) |
+| `cpf_cnpj` | `VARCHAR(14)` | Opcional `UNIQUE` | CPF (11) ou CNPJ (14) validado (somente dígitos; impede parceiro duplicado mantendo múltiplos `NULL` permitidos no PostgreSQL) |
 | `razao_social` | `VARCHAR(160)` | Opcional | Razão social da empresa ou nome civil |
 | `nome_fantasia` | `VARCHAR(160)` | `NOT NULL` | Nome de divulgação no guia e no livreto (ex.: `CLINICA VIDA` ou `CONSULTORIO DR. JOAO SILVA`) |
 | `exige_autorizacao` | `BOOLEAN` | `NOT NULL DEFAULT FALSE` | Indica se o associado precisa retirar guia/autorização prévia antes do atendimento |
@@ -655,10 +665,11 @@
 | *Auditoria* | `created_at`, `updated_at`, `created_by`, `updated_by` | Padrão do módulo | Rastreabilidade |
 
 * **Travas e Índices:**
+  * `UNIQUE (cpf_cnpj)` *(bloqueia cadastro duplicado do mesmo CPF/CNPJ de parceiro)*;
   * `CHECK (NOT exibir_valores_guia_publico OR NOT bloqueio_divulgacao_valores)` (Trava Dupla CRM);
   * `CHECK ((tipo_parceiro <> 'UNIDADE_PROPRIA') OR unidade_propria_id IS NOT NULL)`;
   * `CHECK ((tipo_parceiro <> 'PROFISSIONAL_PF') OR profissional_titular_id IS NOT NULL)`;
-  * Índices: parcial `WHERE ativo = TRUE`, trigrama (`GIN gin_trgm_ops`) em `nome_fantasia`, e índices dedicados em `cadastro_atualizado_em` e `precos_atualizados_em` (alertas semestrais).
+  * Índices: **`(status_credenciamento, nome_fantasia)`** (acelera filtros de `PRE_CADASTRO`, `ATIVO` e `INATIVO`), parcial `WHERE ativo = TRUE`, trigrama (`GIN gin_trgm_ops`) em `nome_fantasia`, e índices dedicados em `cadastro_atualizado_em` e `precos_atualizados_em` (alertas semestrais).
 
 ---
 
@@ -807,30 +818,35 @@
 | `storage_key` | `VARCHAR(500)` | `NOT NULL UNIQUE` | Chave opaca/UUID no Storage externo isolado (nunca `BYTEA` no banco) |
 | `sha256_hash` | `CHAR(64)` | `NOT NULL` | Assinatura de integridade SHA-256 do arquivo |
 | `observacao` | `TEXT` | Opcional | Descrição livre do documento |
-| *Auditoria* | `created_at`, `created_by` | Padrão imutável | Data e usuário do upload |
+| `ativo` | `BOOLEAN` | `NOT NULL DEFAULT TRUE` | Exclusão lógica (*soft delete*): `FALSE` oculta anexo inativado preservando trilha forense e `sha256_hash` |
+| *Auditoria* | `created_at`, `updated_at`, `created_by`, `updated_by` | Padrão do módulo | Data e usuário do upload e de eventual inativação |
 
-* **Travas e Índices:** `UNIQUE (storage_key)`; índice em `(parceiro_id, tipo_documento_id)`.
+* **Travas e Índices:** `UNIQUE (storage_key)`; índice parcial em **`(parceiro_id, tipo_documento_id) WHERE ativo = TRUE`**.
 
 ---
 
-##### 15. `tipos_documento` *(Unificada para Parceiros, Clientes PF e Clientes PJ — ex-`tipos_documento_parceiro`)*
-* **Para que serve:** Cadastro **único e extensível** dos tipos de documento que podem ser anexados em todo o sistema (**Parceiros**, **Clientes PF** e **Clientes PJ**), gerenciado **exclusivamente pelo `ADMINISTRADOR_MASTER`** sem precisar alterar o banco de dados.
+##### 15. `tipos_documento` *(Unificada para Parceiros, Clientes PF e Clientes PJ — Especificação Fechada no Bloco 6)*
+* **Para que serve:** Cadastro **único e extensível** dos tipos de documento gerados pelo sistema ou anexados em todo o sistema (**Parceiros**, **Clientes PF** e **Clientes PJ**), gerenciado por padrão **exclusivamente pelo `ADMINISTRADOR_MASTER`**.
 * **Visibilidade:** Misto (controlado por `permite_guia_publico` para anexos de parceiros).
-* **Relacionamento:** Referenciado por `parceiros_documentos.tipo_documento_id` e `documentos_adesao.tipo_documento_id`. *(Detalhamento final das colunas de escopo será fechado na revisão das tabelas globais).*
+* **Relacionamento:** Referenciado por `parceiros_documentos.tipo_documento_id`, `documentos_adesao.tipo_documento_id` e `documentos_emitidos.tipo_documento_id`.
 
 | Coluna | Tipo PostgreSQL | Obrigatório / Padrão | Significado / Comentário SQL |
 | :--- | :--- | :--- | :--- |
-| `id` | `BIGSERIAL` | `PRIMARY KEY` | Identificador único do tipo de documento |
-| `codigo` | `VARCHAR(50)` | `NOT NULL UNIQUE` | Código interno único (ex.: `CONTRATO_CREDENCIAMENTO`, `LOGOMARCA`) |
-| `nome` | `VARCHAR(100)` | `NOT NULL UNIQUE` | Nome de exibição na tela (ex.: `CONTRATO DE CREDENCIAMENTO`, `TERMO LGPD ASSINADO`) |
+| `id` | `BIGSERIAL` | `PRIMARY KEY` | Identificador único interno do tipo de documento |
+| `public_id` | `UUID` | `NOT NULL DEFAULT gen_random_uuid() UNIQUE` | Código aleatório seguro para URLs/API |
+| `codigo` | `VARCHAR(100)` | `NOT NULL UNIQUE` | Código interno gerado automaticamente do `nome` (maiúsculas, sem acentos/cedilha, espaços $\to$ `_`) |
+| `nome` | `VARCHAR(100)` | `NOT NULL UNIQUE` | Nome de exibição na tela (ordenado alfabeticamente) |
 | `descricao` | `TEXT` | Opcional | Orientação de uso desse tipo de documento |
-| `permite_guia_publico` | `BOOLEAN` | `NOT NULL DEFAULT FALSE` | `TRUE` apenas para tipos exibidos no guia público (ex.: `LOGOMARCA`, `BANNER_PATROCINIO`) |
-| `ordem` | `INTEGER` | `NOT NULL DEFAULT 100` | Ordem de exibição nas listas suspensas (`10, 20, 30...`) |
-| `ativo` | `BOOLEAN` | `NOT NULL DEFAULT TRUE` | Indica se o tipo está ativo para novos uploads |
+| `aplica_cliente_pf` | `BOOLEAN` | `NOT NULL DEFAULT FALSE` | Disponível para Clientes PF |
+| `aplica_cliente_pj` | `BOOLEAN` | `NOT NULL DEFAULT FALSE` | Disponível para Clientes PJ |
+| `aplica_parceiro` | `BOOLEAN` | `NOT NULL DEFAULT FALSE` | Disponível para Parceiros da Rede Credenciada |
+| `eh_gerado_pelo_sistema` | `BOOLEAN` | `NOT NULL DEFAULT FALSE` | `TRUE` = documento oficial gerado/numerado (`documentos_emitidos`); `FALSE` = anexo externo (CNH, etc.) |
+| `permite_guia_publico` | `BOOLEAN` | `NOT NULL DEFAULT FALSE` | `TRUE` apenas para anexos de parceiro exibidos no guia público (`LOGOMARCA`, `BANNER_PATROCINIO`) |
+| `ativo` | `BOOLEAN` | `NOT NULL DEFAULT TRUE` | Indica se o tipo está ativo para novos usos |
 | *Auditoria* | `created_at`, `updated_at`, `created_by`, `updated_by` | Padrão do módulo | Rastreabilidade |
 
-* **Seed Inicial Obrigatório:** `CONTRATO_CREDENCIAMENTO` (`permite_guia_publico = FALSE`), `TERMO_LGPD_ASSINADO` (`FALSE`), `TABELA_PRECOS_PDF` (`FALSE`), `LOGOMARCA` (`TRUE`), `BANNER_PATROCINIO` (`TRUE`), `OUTRO` (`FALSE`).
-* **Travas e Índices:** `UNIQUE (codigo)`, `UNIQUE (nome)`; índice em `(ativo, ordem)`.
+* **Seed Inicial Obrigatório:** Tipos de Parceiro (`CONTRATO_CREDENCIAMENTO`, `TERMO_LGPD`, `TABELA_PRECOS_PDF`, `LOGOMARCA` [`permite_guia_publico = TRUE`], `BANNER_PATROCINIO` [`TRUE`]) + Tipos de Clientes PF/PJ (`FICHA_ADESAO`, `CONTRATO_ADESAO`, `FORMULARIO_ALTERACAO_DEPENDENTE`, `TERMO_CANCELAMENTO`, `TERMO_REATIVACAO`, `CONTRATO_RENEGOCIACAO`, `DOCUMENTO_PESSOAL_CNH_CPF`, `COMPROVANTE_RESIDENCIA`, `OUTRO`).
+* **Travas e Índices:** `UNIQUE (codigo)`, `UNIQUE (nome)`, `CHECK (aplica_cliente_pf OR aplica_cliente_pj OR aplica_parceiro)`; índice em `(ativo, nome)` (ordenação alfabética natural).
 
 ---
 
@@ -985,15 +1001,17 @@
 ### 1.26 Nova Tabela `autorizacoes_financeiras_excecao` (Alçada de Superior — Presencial ou Remota)
 * **Objetivo:** Controlar e auditar todas as liberações feitas pelo **Modal de Autorização de Superior** (presencial com senha do gerente ou remota via painel / código único de e-mail) quando um operador sem a respectiva chavinha ligada aciona uma rotina que permite aprovação de superior.
 * **Operações Cobertas (`tipo_operacao`):** `PERDAO_DIVIDA_REATIVACAO`, `DESCONTO_RENEGOCIACAO`, `CORTESIA_ISENCAO_PARCELA`, `ABATIMENTO_MANUAL`, `CANCELAMENTO_COM_DEBITOS`, `ALTERACAO_DOC_NOME_POS_CONFIRMACAO`, `NEGOCIACAO_TAXAS_PJ`.
-* **Estrutura Prevista:** `id`, `unidade_id` (`REFERENCES unidades(id)`), `solicitante_usuario_id` (`REFERENCES usuarios(id)`), `tipo_operacao`, `num_adesao` (`REFERENCES adesoes(numero)`), `valor_original NUMERIC(12,2)`, `valor_desconto_perdao NUMERIC(12,2)`, `motivo_solicitacao TEXT`, `modo_liberacao` (`SENHA_PRESENCIAL_GERENTE`, `CODIGO_UNICO_EMAIL`, `PAINEL_ADMIN`), `codigo_hash VARCHAR(255)` (hash do código aleatório único de uso único e validade curta), `expira_em TIMESTAMPTZ`, `autorizador_usuario_id` (`REFERENCES usuarios(id)`), `status` (`PENDENTE`, `APROVADA`, `REJEITADA`, `EXPIRADA`, `UTILIZADA`), `autorizado_em TIMESTAMPTZ`, `utilizado_em TIMESTAMPTZ`, `created_at TIMESTAMPTZ`.
+* **Estrutura Prevista:** `id`, `public_id UUID NOT NULL DEFAULT gen_random_uuid() UNIQUE`, `unidade_id` (`REFERENCES unidades(id)`), `solicitante_usuario_id` (`REFERENCES usuarios(id)`), `tipo_operacao`, `num_adesao` (`REFERENCES adesoes(numero)`), `valor_original NUMERIC(12,2)`, `valor_desconto_perdao NUMERIC(12,2)`, `motivo_solicitacao TEXT`, `modo_liberacao` (`SENHA_PRESENCIAL_GERENTE`, `CODIGO_UNICO_EMAIL`, `PAINEL_ADMIN`), `codigo_hash VARCHAR(255)` (hash irreversível do **código aleatório de 8 dígitos** de uso único e validade curta), `expira_em TIMESTAMPTZ`, `autorizador_usuario_id` (`REFERENCES usuarios(id)`), `status` (`PENDENTE`, `APROVADA`, `REJEITADA`, `EXPIRADA`, `UTILIZADA`), `autorizado_em TIMESTAMPTZ`, `utilizado_em TIMESTAMPTZ`, `created_at TIMESTAMPTZ`.
 
 ---
 
-### 1.27 Nova Tabela `pagamentos_antecipados` ("Caderninho Digital" de Parcelas Futuras)
+### 1.27 Nova Tabela `pagamentos_antecipados` ("Caderninho Digital" — Bloco 4, Especificação Fechada)
 * **Objetivo:** Substituir definitivamente o controle manual em papel ("caderninho") para associados que pagam mensalidades futuras cujos carnês ainda não foram gerados (devido à trava da janela de 60 dias).
-* **Regras de Negócio:**
-  * O pagamento entra imediatamente no **Resumo de Recebimentos** da data real em que o dinheiro entrou (registrando `unidade_recebimento_id`, `forma_pagamento` e `recebido_por_usuario_id`), com status **`PENDENTE_COMPENSACAO`**;
-  * **Compensação Automática na Geração de Carnês:** Toda geração de carnê PF varre `pagamentos_antecipados WHERE num_adesao = X AND status = 'PENDENTE_COMPENSACAO'`. Quando o `anomes` recém-gerado coincide com um pagamento antecipado, a parcela já nasce liquidada (`situacao_parcela = 'PAGA'`, `origem_baixa = 'PAGAMENTO_ANTECIPADO'`, vinculada ao `pagamento_antecipado_id`), **quitando integralmente aquela competência pelo valor pago na época (sem cobrar diferença mesmo se o plano tiver reajustado)**, sem duplicar no caixa e **sem ir para a remessa bancária CNAB `'01'`**;
+* **Colunas Fechadas de `pagamentos_antecipados`:** `id BIGSERIAL PK`, `public_id UUID NOT NULL DEFAULT gen_random_uuid() UNIQUE`, `num_adesao INTEGER NOT NULL REFERENCES adesoes(numero)`, `anomes_destino VARCHAR(4) NOT NULL`, `data_pagamento DATE NOT NULL CHECK (data_pagamento <= CURRENT_DATE)`, `valor_pago NUMERIC(12,2) NOT NULL CHECK (> 0)`, `forma_pagamento forma_pagamento_enum NOT NULL`, `unidade_recebimento_id INTEGER NOT NULL REFERENCES unidades(id)`, `recebido_por_usuario_id BIGINT NOT NULL REFERENCES usuarios(id)`, `status status_pagamento_antecipado_enum NOT NULL DEFAULT 'PENDENTE_COMPENSACAO'` (`PENDENTE_COMPENSACAO`, `APLICADO`, `ESTORNADO`), `parcela_aplicada_id BIGINT REFERENCES parcelas(id)`, `aplicado_em TIMESTAMPTZ`, `observacoes TEXT`, `created_at`, `updated_at`, `created_by`, `updated_by`.
+* **Trava:** Índice único parcial `(num_adesao, anomes_destino) WHERE status IN ('PENDENTE_COMPENSACAO', 'APLICADO')` impedindo recebimento duplicado da mesma competência futura.
+* **Regras de Negócio (Trava Obrigatória no Backend):**
+  * O pagamento entra imediatamente no **Resumo de Recebimentos** da data real em que o dinheiro entrou, com status **`PENDENTE_COMPENSACAO`**;
+  * **Compensação Automática e Atômica na Geração de Carnês (obrigatório travar na mesma transação do backend):** Toda rotina de geração de carnê PF varre `pagamentos_antecipados WHERE num_adesao = X AND status = 'PENDENTE_COMPENSACAO'` com bloqueio transacional (`FOR UPDATE`) e já liquida automaticamente as parcelas correspondentes assim que nascem (`situacao_parcela = 'PAGA'`, `origem_baixa = 'PAGAMENTO_ANTECIPADO'`, vinculada em `parcela_aplicada_id` e marcando `status = 'APLICADO'`), **quitando integralmente aquela competência pelo valor pago na época (sem cobrar diferença mesmo se o plano tiver reajustado)**, sem duplicar no caixa e **sem ir para a remessa bancária CNAB `'01'`**;
   * **Destaque na Montagem e Envio para Unidades:** Lâminas já pagas recebem marcação/aviso na montagem do carnê e destaque na **Listagem/Protocolo de Envio de Carnês por Unidade**.
 
 ---
@@ -1006,6 +1024,81 @@
   4. `VALOR_COMPENSACAO` *(opcional — default `0,00`)*
   5. `FORMA_PAGAMENTO` *(opcional — default `BOLETO_BANCARIO` / `PLANILHA`)*
 * Importação 100% **idempotente** com prévia linha a linha antes de confirmar.
+
+---
+
+### 1.29 Blindagem de URLs / Anti-IDOR (`public_id UUID` + Fechadura Dupla Backend/RLS)
+* **Padrão Bancário Adotado (Dupla Camada):**
+  1. **Camada 1 — Fechadura Real (Obrigatória em 100% das rotas):** Verificação estrita de permissão/escopo no backend + *Row-Level Security* (RLS) no PostgreSQL; tentativas indevidas retornam resposta genérica `404` (sem confirmar existência do registro) e gravam evento `ACESSO_NEGADO` em `auditoria_eventos`. Nos portais externos (associado/dependente/parceiro), rotas pessoais usam endpoints sem ID na URL (`/meu-perfil`, `/meus-carnes`, `/minha-carteirinha`), identificando o titular direto pelo token JWT autenticado.
+  2. **Camada 2 — `public_id UUID NOT NULL DEFAULT gen_random_uuid() UNIQUE`:**
+     * **Onde INCLUIR:** Em **todas as tabelas principais / de negócio** que podem aparecer em URLs, rotas de API, downloads ou links (`unidades`, `usuarios`, `usuario_vinculos_acesso`, `perfis_modelo`, `contas_bancarias`, `planos`, `beneficios_adicionais`, `clientes_pf`, `dependentes_pf`, `clientes_pj`, `clientes_pj_contatos`, `clientes_pj_planos_padrao`, `funcionarios_pj`, `dependentes_func_pj`, `carnes`, `parcelas`, `lotes_arquivos`, `lotes_geracao_carnes`, `renegociacoes`, `pagamentos_antecipados`, `documentos_adesao`, `documentos_emitidos`, `solicitacoes_movimentacao`, `autorizacoes_financeiras_excecao`, `fila_segunda_via`, `fila_geracao_carnes`, `tipos_documento`, e entidades principais do Módulo 1: `categorias`, `subcategorias`, `catalogo_procedimentos`, `profissionais`, `convenios`, `parceiros`, `parceiros_locais`, `parceiros_contatos`, `parceiros_documentos`, `parceiros_precos_beneficios`, `parceiros_destaques`).
+     * **Onde NÃO precisa:** Em **tabelas puras de ligação N:M** (ex.: `parceiros_subcategorias`, `profissionais_subcategorias`, `usuario_unidades_acesso`, `usuario_unidade_permissoes`, `perfil_modelo_permissoes`, `plano_beneficios_inclusos`, `renegociacao_itens`, `carnes_entrega_contatos`, 4 tabelas `*_beneficios_adicionais`) e **tabelas estritamente internas** nunca expostas em URL (ex.: `usuarios_tokens_seguranca`, `configuracoes_sistema`, `auditoria_eventos`, `historico_contratos`, `parceiros_precos_historico`).
+     * **Chaves Internas:** Internamente o banco mantém `id` / `numero` numéricos (`INTEGER` / `BIGSERIAL`) para máxima performance e 100% de compatibilidade com a migração e o CNAB Sicoob; na URL/API externa circula exclusivamente `public_id` (jamais expor PK sequencial na URL).
+
+---
+
+### 1.30 Catálogo Consolidado das 61 Tabelas e Plano Completo de Índices (Etapa 4 — Fechado)
+
+* **Total Oficial Consolidado do Banco PostgreSQL Moderno: `61` Tabelas**
+  * **Módulo A — Estrutura, Configurações, Segurança e Identidade Única (15 tabelas):** `unidades`, `contas_bancarias`, `planos`, `beneficios_adicionais`, `plano_beneficios_inclusos`, `configuracoes_sistema`, `tipos_documento`, `perfis_modelo`, `permissoes_catalogo`, `perfil_modelo_permissoes`, `usuarios`, `usuario_vinculos_acesso`, `usuario_unidades_acesso`, `usuario_unidade_permissoes`, `usuarios_tokens_seguranca`.
+  * **Módulo B — Contratos, Clientes PF/PJ, Dependentes e Histórico (13 tabelas):** `adesoes`, `clientes_pf`, `dependentes_pf`, `cliente_pf_beneficios_adicionais`, `dependente_pf_beneficios_adicionais`, `clientes_pj`, `clientes_pj_contatos`, `clientes_pj_planos_padrao`, `funcionarios_pj`, `dependentes_func_pj`, `funcionario_pj_beneficios_adicionais`, `dependente_func_pj_beneficios_adicionais`, `historico_contratos`.
+  * **Módulo C — Carnês, Parcelas, Cobrança CNAB/API, Entregas, Documentos e Auditoria (15 tabelas):** `lotes_arquivos`, `lotes_geracao_carnes`, `fila_geracao_carnes`, `carnes`, `carnes_entrega_contatos`, `parcelas`, `renegociacoes`, `renegociacao_itens`, `pagamentos_antecipados`, `fila_segunda_via`, `documentos_adesao`, `documentos_emitidos`, `solicitacoes_movimentacao`, `autorizacoes_financeiras_excecao`, `auditoria_eventos`.
+  * **Módulo D — Rede Credenciada / Parceiros — Módulo 1 (18 tabelas exclusivas):** `categorias`, `subcategorias`, `catalogo_procedimentos`, `profissionais`, `profissionais_subcategorias`, `convenios`, `parceiros`, `parceiros_subcategorias`, `parceiros_locais`, `parceiros_locais_subcategorias`, `parceiros_profissionais`, `parceiros_contatos`, `parceiros_contatos_locais`, `parceiros_documentos`, `parceiros_precos_beneficios`, `parceiros_precos_historico`, `parceiros_planos_elegiveis`, `parceiros_destaques`.
+
+* **3 Índices Obsoletos ou Redundantes a REMOVER do Schema Antigo:**
+  1. `idx_adesoes_remessa` *(coluna `remessa_adesao` eliminada)*;
+  2. `idx_clientes_pf_cpf` *(redundante com `CONSTRAINT uq_clientes_pf_cpf UNIQUE (cpf)`)*;
+  3. `idx_clientes_pj_cnpj` *(redundante com `CONSTRAINT uq_clientes_pj_cnpj UNIQUE (cnpj)`)*;
+
+* **Plano Completo de Índices Obrigatórios por Módulo (a materializar no `02_schema_postgresql_moderno.sql`):**
+  * **Módulo A (15 tabelas):**
+    * `unidades`: único parcial `(eh_matriz) WHERE eh_matriz = TRUE`; `(ativo, nome)`.
+    * `contas_bancarias`: `UNIQUE (codigo_banco, agencia, conta)`; único parcial `(eh_padrao_cobranca) WHERE eh_padrao_cobranca = TRUE`; `(unidade_id, ativo)`.
+    * `planos` / `beneficios_adicionais` / `tipos_documento`: `UNIQUE (nome)` (e `UNIQUE (codigo)` em `tipos_documento`); `(ativo, nome)`.
+    * `perfis_modelo`: `UNIQUE (codigo)`, `UNIQUE (nome)`, `(ativo, nome)`.
+    * `permissoes_catalogo`: `UNIQUE (codigo)`; `(area, codigo)`; `(permissao_pai_id) WHERE permissao_pai_id IS NOT NULL`.
+    * `usuarios`: **`UNIQUE (cpf)`** *(aceita múltiplos `NULL` para contas de sistema/transição)*; **`UNIQUE (LOWER(apelido))`**; **`UNIQUE (LOWER(email)) WHERE email IS NOT NULL`**; `(unidade_id, ativo) WHERE eh_usuario_sistema = FALSE`.
+    * `usuario_vinculos_acesso`: **`(usuario_id) WHERE ativo = TRUE`** (seletor de áreas no login e botão "Trocar Área / Conta"); índices parciais de busca reversa e unicidade ativa por entidade-alvo: `(cliente_pf_numero) WHERE ativo = TRUE AND cliente_pf_numero IS NOT NULL`, `(dependente_pf_id) WHERE ativo = TRUE AND dependente_pf_id IS NOT NULL`, `(cliente_pj_numero) WHERE ativo = TRUE AND cliente_pj_numero IS NOT NULL`, `(funcionario_pj_id) WHERE ativo = TRUE AND funcionario_pj_id IS NOT NULL`, `(dependente_func_pj_id) WHERE ativo = TRUE AND dependente_func_pj_id IS NOT NULL`, `(parceiro_id) WHERE ativo = TRUE AND parceiro_id IS NOT NULL` (lista de representantes ativos do parceiro/empresa).
+    * `usuario_unidade_permissoes`: `UNIQUE NULLS NOT DISTINCT (usuario_id, unidade_id, permissao_id)`; `(usuario_id, unidade_id)`.
+    * `usuarios_tokens_seguranca`: `(usuario_id, tipo_token, expira_em DESC) WHERE utilizado_em IS NULL`.
+  * **Módulo B (13 tabelas):**
+    * `adesoes`: `(unidade_id, tipo_contrato)`.
+    * `clientes_pf`: `UNIQUE (cpf)`; `GIN (nome gin_trgm_ops)`; `(unidade_cadastro_id, situacao)`; `(situacao, dia_vencimento)` (varredura de renovação); `(EXTRACT(MONTH FROM data_nascimento), EXTRACT(DAY FROM data_nascimento)) WHERE situacao = 'A' AND data_nascimento IS NOT NULL` (aniversariantes); `(telefone1)`, `(telefone2)`, `(telefone3)` *(parciais `WHERE telefoneX IS NOT NULL`)*; `(plano_id)`.
+    * `dependentes_pf`: `(cliente_pf_numero) WHERE ativo = TRUE`; `GIN (nome gin_trgm_ops)`; `(cpf) WHERE ativo = TRUE AND cpf IS NOT NULL`; `(telefone) WHERE telefone IS NOT NULL`.
+    * `clientes_pj`: `UNIQUE (cnpj)`; `GIN (razao_social gin_trgm_ops)`; `GIN (nome_fantasia gin_trgm_ops)`; `(unidade_cadastro_id, situacao)`; `(estado, cidade)`.
+    * `clientes_pj_contatos`: `(cliente_pj_numero) WHERE ativo = TRUE`; `(cliente_pj_numero) WHERE ativo = TRUE AND responsavel_financeiro = TRUE`.
+    * `clientes_pj_planos_padrao`: `UNIQUE NULLS NOT DISTINCT (cliente_pj_numero, setor, cargo) WHERE ativo = TRUE`.
+    * `funcionarios_pj`: `(cliente_pj_numero, situacao)`; `GIN (nome gin_trgm_ops)`; `(cpf) WHERE cpf IS NOT NULL`; `(telefone1)`, `(telefone2)`, `(telefone3)` *(parciais)*; **`(cliente_pj_numero) WHERE situacao = 'A' AND taxa_adesao_faturada = FALSE`** (adesões pendentes na fatura PJ); **`(cliente_pj_numero, data_proxima_manutencao) WHERE situacao = 'A'`** (manutenção anual por aniversário do funcionário).
+    * `dependentes_func_pj`: `(funcionario_pj_id) WHERE ativo = TRUE`; `GIN (nome gin_trgm_ops)`; `(cpf) WHERE ativo = TRUE AND cpf IS NOT NULL`; `(telefone) WHERE telefone IS NOT NULL`.
+    * 4 tabelas `*_beneficios_adicionais`: índices parciais por dono `(dono_id, beneficio_adicional_id) WHERE ativo = TRUE`.
+    * `historico_contratos`: `(num_adesao, data_evento DESC, created_at DESC)`.
+  * **Módulo C (15 tabelas):**
+    * `lotes_arquivos`: `(tipo_lote, created_at DESC)`; `(unidade_id, created_at DESC)`; `UNIQUE (hash_sha256, tipo_lote)` *(proteção extra anti-duplicação de importação `.RET`/planilha)*.
+    * `lotes_geracao_carnes`: `UNIQUE (numero_remessa)`; `(unidade_id, data_geracao DESC)`.
+    * `fila_geracao_carnes`: único parcial `(num_adesao) WHERE status = 'PENDENTE'`; `(status, unidade_id, created_at)`.
+    * `carnes`: `(num_adesao, tipo_carne, created_at DESC)`; `(lote_geracao_id)`; **índice parcial de alertas/entregas** `(status_entrega, data_chegada_unidade) WHERE cancelado = FALSE AND status_entrega IN ('NAO_ENTREGUE', 'NA_UNIDADE', 'DEVOLVIDO_CORREIOS')`.
+    * `carnes_entrega_contatos`: `(carne_numero, created_at DESC)`.
+    * `parcelas` **(11 índices cirúrgicos):**
+      1. `UNIQUE (nosso_numero) WHERE nosso_numero IS NOT NULL`;
+      2. `(num_adesao, anomes, situacao_parcela)` *(ficha 360º, renovação e verificação de competência)*;
+      3. `(num_carne, id_parc)` *(montagem do carnê e cascata `'UNICA'`)*;
+      4. `(codigo_barras) WHERE codigo_barras IS NOT NULL` *(baixa instantânea por leitor óptico)*;
+      5. `(numero_documento_boleto) WHERE numero_documento_boleto IS NOT NULL` *(localização por nº impresso no boleto)*;
+      6. `(situacao_parcela, data_vencimento) WHERE situacao_parcela = 'ABERTA'` *(inadimplência e vencimentos)*;
+      7. `(data_pagamento, unidade_recebimento_id, forma_pagamento) WHERE data_pagamento IS NOT NULL` *(Resumo de Recebimentos / Caixa)*;
+      8. `(conta_bancaria_id, data_vencimento) WHERE situacao_parcela = 'ABERTA' AND status_registro_cnab IN ('NAO_REGISTRADO', 'REJEITADO')` *(fila Remessa CNAB `'01'` — exclui `RENEGOCIADA` automaticamente)*;
+      9. `(conta_bancaria_id) WHERE status_registro_cnab = 'REGISTRADO' AND situacao_parcela IN ('PAGA', 'QUITADA_POR_UNICA', 'QUITADA_POR_ACORDO', 'PERDOADA', 'ISENTA_CORTESIA', 'CANCELADA')` *(fila Remessa CNAB `'02'` — mantém `RENEGOCIADA` fora da baixa até quitação final do acordo)*;
+      10. `(conta_bancaria_id) WHERE abatimento_pendente_cnab = TRUE AND status_registro_cnab = 'REGISTRADO'` *(fila Remessa CNAB `'04'`/`'05'`)*;
+      11. `(renegociacao_id) WHERE renegociacao_id IS NOT NULL` *(parcelas geradas por acordo)*.
+    * `renegociacoes` / `renegociacao_itens`: `(num_adesao, created_at DESC)`; `(unidade_id, status)`; índice invertido `renegociacao_itens (parcela_original_id)` + `UNIQUE (renegociacao_id, parcela_original_id)`.
+    * `pagamentos_antecipados`: único parcial `(num_adesao, anomes_destino) WHERE status IN ('PENDENTE_COMPENSACAO', 'APLICADO')`; `(num_adesao) WHERE status = 'PENDENTE_COMPENSACAO'`; `(data_pagamento, unidade_recebimento_id)`.
+    * `fila_segunda_via`: `(unidade_id, tipo_item, created_at) WHERE processado = FALSE`; `(num_adesao, created_at DESC)`; `(lote_arquivo_id) WHERE lote_arquivo_id IS NOT NULL`.
+    * `documentos_adesao`: `UNIQUE (storage_key)`; `(num_adesao, tipo_documento_id) WHERE ativo = TRUE`.
+    * `documentos_emitidos`: `UNIQUE (numero_documento)`; `(num_adesao, created_at DESC) WHERE num_adesao IS NOT NULL`; `(parceiro_id, created_at DESC) WHERE parceiro_id IS NOT NULL`; `(status, created_at) WHERE status = 'PENDENTE_ASSINATURA'`.
+    * `solicitacoes_movimentacao`: `(status, created_at) WHERE status = 'PENDENTE'`; `(num_adesao, created_at DESC)`.
+    * `autorizacoes_financeiras_excecao`: `(status, expira_em) WHERE status = 'PENDENTE'`; `(num_adesao, created_at DESC)`.
+    * `auditoria_eventos`: `(entidade, entidade_id, created_at DESC)`; `(created_by, created_at DESC)`; `(created_at DESC)`; `(acao, created_at DESC)`; `(vinculo_acesso_id, created_at DESC) WHERE vinculo_acesso_id IS NOT NULL`.
+  * **Módulo D (18 tabelas exclusivas do Módulo 1):** Todos os índices detalhados no item **`1.25.3`** (incluindo os ajustes finais da Etapa 4: `parceiros` com `UNIQUE (cpf_cnpj)` + `(status_credenciamento, nome_fantasia)` e `parceiros_documentos` com índice parcial `(parceiro_id, tipo_documento_id) WHERE ativo = TRUE`).
 
 ---
 
@@ -1060,12 +1153,12 @@
 13. **Levantamento de Baixas Zeradas (`VALOR_PAGO = 0` / `11/11/1111`), Datas Inconsistentes e Carnês Anômalos (ex.: `2028`):**
     * **Baixas Zeradas fora da `'ÚNICA'`:** Levantar estatisticamente todas as parcelas com `DTPAG IS NOT NULL` e `COALESCE(VALOR_PAGO, 0) = 0` que não pertencem à cascata da `'ÚNICA'`, separando especialmente as marcadas com a data simbólica **`11/11/1111`** (cortesias/isenções manuais no legado) das consolidações `'DEBIT'`. Na carga definitiva, **redefinir datas `11/11/1111` para a data da migração** e classificar corretamente em `ISENTA_CORTESIA` / `PERDOADA` / `RENEGOCIADA`.
     * **Datas Inconsistentes e Carnês em Anos Futuros (ex.: `2028`):** Levantar todos os carnês/parcelas gerados com datas anômalas (causadas no legado por baixa de adesão digitada com ano futuro) e datas impossíveis. **Não alterar à força vencimentos de títulos já registrados no banco** — listar esses casos no **Relatório Prévio de Saneamento** para definição caso a caso (evitando colisões futuras em 2028+).
-14. **Mapeamento Histórico de `conta_cobranca_id` e `origem_baixa` com as Contas Reais (Caixa `104` + Sicoob `756`):**
-    * Cadastrar as **duas contas bancárias reais** da associação em `contas_cobranca` (**Caixa `104`** e **Sicoob `756`**).
+14. **Mapeamento Histórico de `conta_bancaria_id` e `origem_baixa` com as Contas Reais (Caixa `104` + Sicoob `756`):**
+    * Cadastrar as **duas contas bancárias reais** da associação em `contas_bancarias` (**Caixa `104`** e **Sicoob `756`**).
     * Na carga de `PARCELAS`, aplicar de forma **100% idempotente** (`baixado_por_usuario_id = MIGRACAO_LEGADO` em todas as baixas legadas):
       * `DTPAG IS NOT NULL` + `COALESCE(VALOR_COMP, 0) > 0` + `NOSSONUMERO IS NULL` $\to$ conta real **Caixa (`104`)**, `origem_baixa = 'LEGADO_CAIXA'`, `forma_pagamento = 'BOLETO_BANCARIO'`;
       * `DTPAG IS NOT NULL` + `COALESCE(VALOR_COMP, 0) > 0` + `NOSSONUMERO IS NOT NULL` $\to$ conta real **Sicoob (`756`)**, `origem_baixa = 'LEGADO_SICOOB'`, `forma_pagamento = 'BOLETO_BANCARIO'`;
-      * `DTPAG IS NOT NULL` + `COALESCE(VALOR_COMP, 0) = 0` + `COALESCE(VALOR_PAGO, 0) > 0` $\to$ `origem_baixa = 'LEGADO_MANUAL'`, `forma_pagamento = 'LEGADO'` (e `conta_cobranca_id` definida pelo `NOSSONUMERO` / `CLIENTES.BANCO`);
+      * `DTPAG IS NOT NULL` + `COALESCE(VALOR_COMP, 0) = 0` + `COALESCE(VALOR_PAGO, 0) > 0` $\to$ `origem_baixa = 'LEGADO_MANUAL'`, `forma_pagamento = 'LEGADO'` (e `conta_bancaria_id` definida pelo `NOSSONUMERO` / `CLIENTES.BANCO`);
       * Parcelas **em aberto**: `NOSSONUMERO IS NOT NULL` ou `CLIENTES.BANCO = 2` $\to$ conta real **Sicoob (`756`)**; sem `NOSSONUMERO` e `CLIENTES.BANCO = 1` $\to$ conta real **Caixa (`104`)** (aceitando `NULL` apenas para registros residuais sem pista).
 
 ---

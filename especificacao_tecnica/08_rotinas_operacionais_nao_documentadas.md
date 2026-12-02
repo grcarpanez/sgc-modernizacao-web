@@ -2,7 +2,7 @@
 
 > **Propósito deste Documento:** Registrar regras e rotinas de trabalho executadas na operação diária da empresa que **não existiam implementadas no sistema legado (`SGCeFeGe.exe`)** — e que, portanto, não constam nos documentos de engenharia reversa (`03`, `04` e `05`). Todas estas rotinas **devem ser implementadas nativamente** no novo sistema web e refletidas na revisão final do `02_schema_postgresql_moderno.sql`.
 >
-> **Status:** Em construção (atualizado conforme o avanço da leitura dos arquivos `.sql`).
+> **Status:** Concluído — Rotinas operacionais reais fechadas e sincronizadas com o arquivo `07_pendencias_migracao_e_ajustes_schema.md` (61 tabelas); pronto para refletir no schema e nos demais documentos técnicos.
 
 ---
 
@@ -20,7 +20,7 @@
      * Atualização dos dados cadastrais / nova ficha de contrato;
      * **Taxas Configuradas Separadamente (PF vs. PJ):** As taxas padrão (**Taxa de Adesão**, **Taxa de Reativação** e **Taxa de Manutenção Anual**) são configuradas **separadamente para PF e para PJ** na área administrativa:
        * **Pessoa Física (PF):** Não há isenção nem valor negociado individual na ficha do cliente — aplica-se sempre o valor oficial vigente (para realizar campanhas promocionais de isenção, basta configurar temporariamente a taxa para `0,00` na área administrativa).
-       * **Pessoa Jurídica (PJ):** As taxas incidem **por funcionário** (como se cada funcionário fosse um cadastro PF — ex.: empresa com 10 funcionários paga 10 taxas), partindo de valores padrão próprios de PJ (menores que os de PF para não encarecer a folha), com opção explícita no contrato PJ para **isentar** ou **negociar o valor** como margem comercial (respeitando a alçada RBAC).
+       * **Pessoa Jurídica (PJ):** As taxas incidem **por funcionário** (como se cada funcionário fosse um cadastro PF — ex.: empresa com 10 funcionários paga 10 taxas), partindo de valores padrão próprios de PJ (menores que os de PF para não encarecer a folha), com opção explícita no contrato PJ para **isentar** ou **negociar o valor** como margem comercial (respeitando a alçada RBAC). Para a **Taxa de Manutenção Anual PJ**, vale a regra do **aniversário individual do funcionário (`funcionarios_pj.data_proxima_manutencao`)**: cada colaborador entra com a próxima manutenção agendada para `data_inscricao + 1 ano` (ou `data_reativacao + 1 ano`), entrando na fatura mensal PJ apenas quando completa 1 ano (se a empresa não for isenta) e avançando automaticamente `+1 ano` após faturada — evitando cobrar manutenção de quem acabou de entrar na empresa.
 3. **Registro Financeiro Obrigatório no Caixa (Correção de Ponto Cego do Legado):**
    * **Como era feito manualmente no legado:** O sistema legado não reconhecia a entrada financeira da reativação. O operador precisava ir direto ao banco, pegar a última parcela do último carnê, alterar manualmente o `ANOMES` e o `DTVENC` para o mês atual, liquidar/baixar os débitos e aguardar o próximo lote de carnês.
    * **Como deve funcionar no novo sistema:** A rotina de reativação deve gerar um lançamento financeiro próprio (ex.: carnê avulso com `id_parc = 'REATIVACAO'` ou equivalente), registrando **data de pagamento, valor recebido e usuário responsável**, para que o dinheiro entre oficialmente nos relatórios de **Caixa / Contas Recebidas** e na trilha de `auditoria_eventos`.
@@ -84,7 +84,7 @@
 
 ## 6. Rastreabilidade de Caixa e Produção por Unidade, Usuário e Meio de Pagamento (RBAC por Filial)
 
-* **Descoberta Operacional:** A tabela `CONVENIOS` do legado era usada exclusivamente para identificar as **Unidades/Filiais** da associação (controle de produção por unidade), e **não** para comissionados (rotina de comissão não existe na operação e não será implantada). Toda a cobrança bancária é centralizada na **Unidade Matriz (`unidades` com `eh_matriz = TRUE` e suas `contas_cobranca`)**.
+* **Descoberta Operacional:** A tabela `CONVENIOS` do legado era usada exclusivamente para identificar as **Unidades/Filiais** da associação (controle de produção por unidade), e **não** para comissionados (rotina de comissão não existe na operação e não será implantada). Toda a cobrança bancária é centralizada na **Unidade Matriz (`unidades` com `eh_matriz = TRUE` e suas `contas_bancarias`)**.
 * **Comportamento Esperado no Novo Sistema:**
   * Cada **usuário** é vinculado a uma **Unidade/Filial (`unidades`)**;
   * Ao cadastrar um associado, a unidade de origem (`unidade_cadastro_id`) é preenchida automaticamente pela unidade do usuário logado (não mais escolhida em lista de "cadastrantes");
@@ -199,13 +199,16 @@
 
 ---
 
-## 16. Regra Arquitetural Obrigatória: Isolamento Total de Ambiente, Perfis Dinâmicos, RBAC por Unidade e 2FA Obrigatório
+## 16. Regra Arquitetural Obrigatória: Identidade Única (`CPF`), Troca de Área/Conta, Perfis Dinâmicos, RBAC por Unidade e 2FA Obrigatório
 
-* **Diretriz Inegociável de Segurança:**
-  * **2FA (Verificação em 2 Etapas) Obrigatório para TODOS** (equipe interna e todos os portais externos), com recuperação de senha via códigos temporários com hash e validade curta (`usuarios_tokens_seguranca`).
-  * **Equipe Interna (Perfis-Modelo Dinâmicos + Matriz por Unidade):** Área de Segurança gerenciada pelo **`ADMINISTRADOR_MASTER`** permitindo criar, ativar/desativar e alterar as permissões padrão dos perfis-modelo (nascendo com `ADMINISTRADOR_MASTER` [protegido], `ADMINISTRADOR`, `GERENTE` e `OPERADOR`), com selo **`(Alterado)`** quando personalizado, reconhecimento automático quando coincidir 100% com outro perfil ativo, e chave **"Replicar para todas as unidades"** nascendo **ligada** por padrão (podendo ser desligada para configurar cada filial independentemente).
-  * **7 Perfis Externos 100% Isolados (SEM acesso à matriz interna):** `ASSOCIADO_PF`, `DEPENDENTE_PF`, `EMPRESA_PJ`, `FUNCIONARIO_PJ`, `DEPENDENTE_PJ`, **`PARCEIRO_PF`** e **`PARCEIRO_PJ`**, com separação estrita aplicada no **backend** e reforçada no banco PostgreSQL (**RLS — *Row-Level Security***):
-    * Cada usuário enxerga e opera **exclusivamente** os registros vinculados à sua própria titularidade, contrato, empresa, unidade(s) autorizada(s) ou cadastro de parceiro;
+* **Diretriz Inegociável de Identidade Única e Segurança:**
+  * **1 Pessoa Humana = 1 Único Login (`usuarios.cpf` Único):** Cada pessoa física possui um único cadastro de acesso no sistema, podendo fazer login digitando **CPF**, **Apelido** ou **E-mail** + Senha + **2FA (Verificação em 2 Etapas) Obrigatório para TODOS** (equipe interna e todos os portais externos), com códigos temporários de 8 dígitos protegidos por hash e validade curta (`usuarios_tokens_seguranca`).
+  * **Múltiplos Papéis e Troca de Área/Conta (`usuario_vinculos_acesso` — Estilo "Mercado Livre"):** Uma mesma pessoa pode exercer mais de um papel no ecossistema (ex.: ser funcionário da Associação, associado PF e/ou representante de uma clínica parceira). Se possuir apenas 1 vínculo ativo, entra direto na sua área; se possuir 2 ou mais, escolhe logo após o login **"Em qual área deseja entrar?"** e pode alternar a qualquer momento pelo botão **"Trocar Área / Conta"** no menu do perfil.
+  * **Gestão Individual de Representantes para Parceiros e Empresas PJ (Fim da Senha Compartilhada):** Em `PARCEIRO_PF`, `PARCEIRO_PJ` e `EMPRESA_PJ`, o vínculo distingue **`ADMIN_CONTA`** (dono/administrador) e **`OPERADOR_CONTA`** (recepcionista/representante), permitindo que o próprio parceiro ou empresa dê e revogue acessos nominais para sua equipe com **auditoria individualizada por pessoa física**.
+  * **Rastreabilidade Total de Vínculos e Revogações:** Toda concessão e revogação de papel em `usuario_vinculos_acesso` guarda exatamente **quando e por quem** foi criada (`created_at`, `created_by`), alterada (`updated_at`, `updated_by`) e revogada (`ativo = FALSE`, `revogado_em`, `revogado_por_usuario_id`), espelhada também em `auditoria_eventos` (`VINCULO_ACESSO_CRIADO`, `VINCULO_ACESSO_REVOGADO` e `vinculo_acesso_id` em cada ação executada).
+  * **Equipe Interna (Perfis-Modelo Dinâmicos + Matriz por Unidade):** Área de Segurança gerenciada pelo **`ADMINISTRADOR_MASTER`** permitindo criar, ativar/desativar e alterar as permissões padrão dos perfis-modelo (nascendo com `ADMINISTRADOR_MASTER` [protegido], `ADMINISTRADOR`, `GERENTE` e `OPERADOR`), com catálogo de 60 permissões hierárquicas (`permissao_pai_id` impedindo combinações absurdas como editar sem visualizar), selo **`(Alterado)`** quando personalizado, reconhecimento automático quando coincidir 100% com outro perfil ativo, e chave **"Replicar para todas as unidades"** nascendo **ligada** por padrão (podendo ser desligada para configurar cada filial independentemente).
+  * **7 Portais Externos 100% Isolados (SEM acesso à matriz interna):** `ASSOCIADO_PF`, `DEPENDENTE_PF`, `EMPRESA_PJ`, `FUNCIONARIO_PJ`, `DEPENDENTE_PJ`, **`PARCEIRO_PF`** e **`PARCEIRO_PJ`**, com separação estrita pelo vínculo ativo (`vinculo_acesso_id`) aplicada no **backend** e reforçada no banco PostgreSQL (**RLS — *Row-Level Security***):
+    * Cada sessão enxerga e opera **exclusivamente** os registros vinculados ao papel/contexto selecionado naquele momento (nunca mistura dados da equipe interna com dados da área de associado ou parceiro);
     * Perfis externos nunca têm acesso a dados internos (contatos particulares, observações internas, tabelas de preço bloqueadas pelo CRM ou registros de terceiros);
     * No futuro módulo de **Autorizações**, a área do `PARCEIRO_PF` / `PARCEIRO_PJ` exibirá apenas os atendimentos/autorizações emitidos especificamente para aquele parceiro.
 
@@ -229,7 +232,7 @@
 
 ## 18. Alçada e Liberação de Desconto / Perdão de Dívida (Presencial ou Remota)
 
-* **Regra Geral:** Atendentes comuns não podem conceder descontos em acordos nem perdoar dívidas antigas em reativações por conta própria. Apenas usuários com a permissão **`perm_autorizar_desconto_perdao`** (Administradores e Gerentes de unidade) têm essa alçada.
+* **Regra Geral:** Atendentes comuns não podem conceder descontos em acordos nem perdoar dívidas antigas em reativações por conta própria. Apenas usuários com a permissão **`renegociacao.autorizar_desconto_perdao`** (e demais alçadas marcadas com `*` no catálogo RBAC de 60 permissões, padrão em Administradores e Gerentes de unidade) têm essa alçada.
 * **Os 2 Fluxos de Liberação na Hora da Operação:**
   1. **Liberação Presencial na Unidade ("Estilo Caixa de Supermercado"):**
      * Nas unidades que possuem Gerente local, o gerente aproxima-se da tela da atendente e digita seu próprio login/senha na janela de autorização para liberar imediatamente aquela operação específica.
@@ -294,7 +297,7 @@
   7. **Negativação e Protesto (Opcional Futuro):** Endpoints `/boletos/{nossoNumero}/negativacoes` e `/protestos` disponíveis caso a associação adote essa régua no futuro.
 * **Cuidados Arquiteturais Obrigatórios:**
   * **Fila Assíncrona para Lotes Grandes:** Na geração em massa de renovações (centenas/milhares de boletos), enfileirar os envios em segundo plano (*worker*/fila) com controle de taxa (*rate limit*) e retentativas idempotentes para não travar a interface nem sofrer bloqueio da API;
-  * **Convivência Híbrida com CNAB 240:** Manter `CNAB_240` como modo padrão inicial e contingência em `contas_cobranca` (`modo_integracao`), permitindo ativar `API_SICOOB_V3` por conta quando estiver 100% homologado.
+  * **Convivência Híbrida com CNAB 240:** Manter `CNAB_240` como modo padrão inicial e contingência em `contas_bancarias` (`modo_integracao`), permitindo ativar `API_SICOOB_V3` por conta quando estiver 100% homologado.
 
 ---
 
@@ -304,7 +307,7 @@
 * **Solução Nativa no Sistema Novo (`pagamentos_antecipados`):**
   1. A atendente registra o recebimento antecipado da competência futura (`anomes`, valor pago, forma de pagamento, unidade e usuário), entrando imediatamente no **Resumo de Recebimentos** da data real e emitindo recibo ao associado;
   2. **Compensação Automática na Geração de Carnês:** Toda geração de carnês PF verifica automaticamente os pagamentos antecipados pendentes daquele cliente e já quita as parcelas recém-nascidas correspondentes — **garantindo quitação integral pelo valor pago na época mesmo que o plano tenha sofrido reajuste posterior**, sem duplicar no caixa e sem enviar para remessa CNAB `'01'`;
-  3. **Montagem de Carnês e Listagem para Unidades:** Os PDFs/documentos de montagem destacam claramente as lâminas já pagas antecipadamente para serem retiradas antes do envio ao cliente, e o sistema gera a **Listagem / Protocolo de Envio de Carnês por Unidade** (apenas para unidades ativas) sinalizando quais carnês já possuem parcelas pagas.
+  3. **Montagem de Carnês, Tela de Controle de Entrega e Alertas de Retirada:** Os PDFs/documentos de montagem destacam claramente as lâminas já pagas antecipadamente para serem retiradas antes do envio ao cliente. Em substituição à antiga planilha manual enviada às unidades (ex.: *"Remessa X — Bom Jardim de Minas.xlsx"*), o sistema oferece uma **Tela de Controle de Entrega de Carnês** filtrável por **Remessa e Unidade** (apenas unidades ativas), exibindo telefones/WhatsApp, selo de parcelas já pagas antecipadamente, opção de imprimir lista de assinatura e baixa da entrega (combobox com Titular + Dependentes ou digitação livre de Terceiro com CPF opcional, ou registro de postagem/devolução dos Correios). Cada contato de aviso feito pela equipe fica registrado em **`carnes_entrega_contatos`**, alimentando **4 alertas com prazos customizáveis** (`7` dias na unidade, `7` dias após aviso sem retirada, `30` dias sugerindo envio pelos Correios/WhatsApp e `5` dias antes do vencimento de boleto com carnê não entregue já com atalho/rotina de envio da 2ª via pelo WhatsApp).
 
 ---
 
@@ -322,4 +325,4 @@
 > **Status:** Planejado como **módulo futuro independente**, compartilhando o mesmo banco PostgreSQL.
 
 * No escopo atual, o sistema oferece o **Relatório de Resumo de Recebimentos** (puxado diretamente de `parcelas` + `pagamentos_antecipados`, filtrado por data, unidade, operador e meio de pagamento).
-* Futuramente será construído o **Módulo Financeiro / Caixa Completo**, contemplando: **Abertura e Fechamento formal de Caixa** (fundo de troco, sangrias, suprimentos, conferência física de espécie vs. sistema), **Contas a Pagar / Despesas**, **Importação de Extratos Bancários** e **Fluxo de Caixa consolidado** — aproveitando diretamente a tabela de contas bancárias (`contas_cobranca` com parâmetros de boleto opcionais) que já nasce estruturada para isso.
+* Futuramente será construído o **Módulo Financeiro / Caixa Completo**, contemplando: **Abertura e Fechamento formal de Caixa** (fundo de troco, sangrias, suprimentos, conferência física de espécie vs. sistema), **Contas a Pagar / Despesas**, **Importação de Extratos Bancários** e **Fluxo de Caixa consolidado** — aproveitando diretamente a tabela de contas bancárias (`contas_bancarias` com parâmetros de boleto opcionais) que já nasce estruturada para isso.
