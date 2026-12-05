@@ -1,0 +1,26 @@
+@import "tailwindcss";
+
+:root {
+  --sgc-primary: #3b438d;
+  --sgc-secondary: #238b1e;
+  --sgc-whatsapp: #65cf72;
+}
+
+body {
+  background-color: #f4f6fa;
+  color: #0f172a;
+  font-family: var(--font-open-sans), system-ui, -apple-system, sans-serif;
+}
+
+/* Fontes exatas para o gerador de arte (alinhadas ao modelo oficial do Canva DAHctNE92XA) */
+.font-art-serif {
+  font-family: var(--font-art-serif), "Goudy Old Style", Georgia, serif;
+}
+
+.font-art-pill {
+  font-family: var(--font-archivo-black), "Arial Black", sans-serif;
+}
+
+.font-art-body {
+  font-family: var(--font-open-sans), Arial, sans-serif;
+}

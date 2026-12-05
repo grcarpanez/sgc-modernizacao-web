@@ -1,0 +1,991 @@
+"use client";
+
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import JSZip from "jszip";
+import {
+  AlertTriangle,
+  Archive,
+  Check,
+  Copy,
+  Download,
+  Eye,
+  FileText,
+  Instagram,
+  Loader2,
+  Smartphone,
+  Sparkles,
+  SplitSquareVertical,
+} from "lucide-react";
+import { SgcShell } from "@/components/layout/SgcShell";
+import { ScheduleArtCanvas } from "@/components/marketing/ScheduleArtCanvas";
+import { ScheduleEditorPanel } from "@/components/marketing/ScheduleEditorPanel";
+import { UnitsManager } from "@/components/marketing/UnitsManager";
+import { ProfessionalsManager } from "@/components/marketing/ProfessionalsManager";
+import { TemplatesManager } from "@/components/marketing/TemplatesManager";
+import { marketingApi } from "@/lib/api";
+import {
+  computeScheduleLayoutPlan,
+  slugifyFilename,
+  type ComputedSlideLayout,
+  type CanvasMetrics,
+} from "@/lib/layoutEngine";
+import {
+  dataUrlToBlob,
+  exportSlidesToClickablePdf,
+  renderElementToPngDataUrl,
+  triggerDataUrlDownload,
+} from "@/lib/exportArt";
+import type {
+  ArtChannel,
+  DaySchedule,
+  FeedAspect,
+  MarketingProfessional,
+  MarketingTemplate,
+  MarketingUnit,
+  SplitMode,
+  StoryLayoutMode,
+  WeeklyScheduleArtData,
+} from "@/lib/types";
+
+const DEFAULT_SEED_WEEK = "2026-12-07";
+
+function buildClientCaption(unit: MarketingUnit, days: DaySchedule[]): string {
+  const first = days[0];
+  const last = days[5];
+  const lines: string[] = [];
+  lines.push(`📅 AGENDA MÉDICA DA SEMANA — ${unit.name}`);
+  if (first && last) {
+    lines.push(`🗓️ De ${first.dateLabel} a ${last.dateLabel}`);
+  }
+  lines.push("");
+
+  let hasAny = false;
+  for (const day of days) {
+    if (day.items.length === 0) continue;
+    hasAny = true;
+    lines.push(`🔹 ${day.weekday} (${day.dateLabel})`);
+    for (const item of day.items) {
+      lines.push(`• ${item.specialty} — ${item.professionalName}`);
+    }
+    lines.push("");
+  }
+
+  if (!hasAny) {
+    lines.push("Confira nossos atendimentos da semana e agende sua consulta!");
+    lines.push("");
+  }
+
+  lines.push("📲 Agende sua consulta:");
+  for (const c of unit.contacts) {
+    lines.push(`${c.isWhatsapp ? "💬 WhatsApp: " : "☎️ Telefone: "}${c.number}`);
+  }
+  lines.push(`📍 ${unit.displayAddress}`);
+  return lines.join("\n").trim();
+}
+
+export default function AgendaSemanalPage() {
+  const [activeTab, setActiveTab] = useState<"agenda" | "unidades" | "profissionais" | "bases">(
+    "agenda"
+  );
+
+  const [units, setUnits] = useState<MarketingUnit[]>([]);
+  const [professionals, setProfessionals] = useState<MarketingProfessional[]>([]);
+  const [templates, setTemplates] = useState<MarketingTemplate[]>([]);
+
+  const [selectedUnitId, setSelectedUnitId] = useState<string>("");
+  const [weekStartDate, setWeekStartDate] = useState<string>(DEFAULT_SEED_WEEK);
+  const [savedWeeks, setSavedWeeks] = useState<string[]>([]);
+
+  // Estado editável da semana atual
+  const [selectedTemplateId, setSelectedTemplateId] = useState<string>("");
+  const [hideEmptyDays, setHideEmptyDays] = useState<boolean>(true);
+  const [feedAspect, setFeedAspect] = useState<FeedAspect>("PORTRAIT_3_4");
+  const [splitMode, setSplitMode] = useState<SplitMode>("AUTO");
+  const [storyLayoutMode, setStoryLayoutMode] = useState<StoryLayoutMode>("AUTO");
+  const [days, setDays] = useState<DaySchedule[]>([]);
+  const [customCaption, setCustomCaption] = useState<string>("");
+  const [dirty, setDirty] = useState(false);
+
+  // Estado de visualização / exportação
+  const [previewChannel, setPreviewChannel] = useState<ArtChannel>("FEED");
+  const [activeSlideIdx, setActiveSlideIdx] = useState<number>(0);
+  const [showStorySafeGuides, setShowStorySafeGuides] = useState<boolean>(false);
+  const [pngScale, setPngScale] = useState<1 | 2>(2);
+
+  // Estados de carregamento e feedback
+  const [loading, setLoading] = useState<boolean>(true);
+  const [saving, setSaving] = useState<boolean>(false);
+  const [copying, setCopying] = useState<boolean>(false);
+  const [exporting, setExporting] = useState<string | null>(null);
+  const [copiedCaption, setCopiedCaption] = useState<boolean>(false);
+  const [toast, setToast] = useState<{ type: "success" | "error"; text: string } | null>(null);
+  const [backendError, setBackendError] = useState<string | null>(null);
+
+  // Refs para o renderizador oculto em tamanho real (1080x1440 / 1080x1920)
+  const exportSlideRefs = useRef<(HTMLDivElement | null)[]>([]);
+  const [batchRenderQueue, setBatchRenderQueue] = useState<{
+    unit: MarketingUnit;
+    template: MarketingTemplate;
+    channel: ArtChannel;
+    metrics: CanvasMetrics;
+    slide: ComputedSlideLayout;
+  } | null>(null);
+  const batchCanvasRef = useRef<HTMLDivElement | null>(null);
+
+  const showToast = useCallback((type: "success" | "error", text: string) => {
+    setToast({ type, text });
+    setTimeout(() => {
+      setToast((prev) => (prev?.text === text ? null : prev));
+    }, 4000);
+  }, []);
+
+  const loadMasterData = useCallback(async () => {
+    try {
+      setBackendError(null);
+      const [uList, pList, tList] = await Promise.all([
+        marketingApi.listUnits(false),
+        marketingApi.listProfessionals(),
+        marketingApi.listTemplates(),
+      ]);
+      setUnits(uList);
+      setProfessionals(pList);
+      setTemplates(tList);
+      setSelectedUnitId((prev) => {
+        if (prev && uList.some((u) => u.id === prev)) return prev;
+        const limaDuarte = uList.find((u) => u.shortName.toLowerCase().includes("lima duarte"));
+        return limaDuarte?.id ?? uList.find((u) => u.active)?.id ?? uList[0]?.id ?? "";
+      });
+    } catch (err) {
+      setBackendError(
+        err instanceof Error
+          ? err.message
+          : "Não foi possível conectar ao servidor Java (http://localhost:8080)."
+      );
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  const loadSchedule = useCallback(async (unitId: string, dateStr: string) => {
+    if (!unitId) return;
+    try {
+      const [data, history] = await Promise.all([
+        marketingApi.getWeeklySchedule(unitId, dateStr),
+        marketingApi.listSavedWeeks(unitId),
+      ]);
+      setWeekStartDate(data.weekStartDate);
+      setSelectedTemplateId(data.template.id);
+      setHideEmptyDays(data.hideEmptyDays);
+      setFeedAspect(data.feedAspect);
+      setSplitMode(data.splitMode);
+      setStoryLayoutMode(data.storyLayoutMode);
+      setDays(data.days);
+      setCustomCaption(data.caption ?? "");
+      setSavedWeeks(history);
+      setDirty(false);
+      setActiveSlideIdx(0);
+    } catch (err) {
+      showToast(
+        "error",
+        err instanceof Error ? err.message : "Erro ao carregar a agenda da semana."
+      );
+    }
+  }, [showToast]);
+
+  useEffect(() => {
+    loadMasterData();
+  }, [loadMasterData]);
+
+  useEffect(() => {
+    if (selectedUnitId) {
+      loadSchedule(selectedUnitId, weekStartDate);
+    }
+  }, [selectedUnitId, weekStartDate, loadSchedule]);
+
+  const currentUnit = useMemo(
+    () => units.find((u) => u.id === selectedUnitId) ?? null,
+    [units, selectedUnitId]
+  );
+
+  const currentTemplate = useMemo(
+    () =>
+      templates.find((t) => t.id === selectedTemplateId) ??
+      templates.find((t) => t.isDefault) ??
+      templates[0] ??
+      null,
+    [templates, selectedTemplateId]
+  );
+
+  // Calcula o plano de layout (Feed e Story) com trava de div-agenda + sugestão/divisão em 2 posts!
+  const layoutPlan = useMemo(() => {
+    return computeScheduleLayoutPlan({
+      days,
+      hideEmptyDays,
+      channel: previewChannel,
+      feedAspect,
+      splitMode,
+      storyLayoutMode,
+      contactsCount: currentUnit?.contacts.length ?? 0,
+    });
+  }, [days, hideEmptyDays, previewChannel, feedAspect, splitMode, storyLayoutMode, currentUnit]);
+
+  // Mantém o índice de slide válido se alternar entre 1 e 2 posts
+  useEffect(() => {
+    if (activeSlideIdx >= layoutPlan.slides.length) {
+      setActiveSlideIdx(0);
+    }
+  }, [layoutPlan.slides.length, activeSlideIdx]);
+
+  const activeSlide = layoutPlan.slides[activeSlideIdx] ?? layoutPlan.slides[0];
+
+  const liveCaption = useMemo(() => {
+    if (customCaption.trim().length > 0) return customCaption;
+    if (!currentUnit) return "";
+    return buildClientCaption(currentUnit, days);
+  }, [customCaption, currentUnit, days]);
+
+  // Ações de edição na semana
+  const handleAddEntry = (
+    dayOfWeek: number,
+    entry: { professionalId: string | null; professionalName: string; specialty: string }
+  ) => {
+    setDays((prev) =>
+      prev.map((d) =>
+        d.dayOfWeek === dayOfWeek
+          ? {
+              ...d,
+              items: [
+                ...d.items,
+                {
+                  id: `tmp-${Date.now()}-${Math.random()}`,
+                  professionalId: entry.professionalId,
+                  professionalName: entry.professionalName,
+                  specialty: entry.specialty,
+                  sortOrder: d.items.length,
+                },
+              ],
+            }
+          : d
+      )
+    );
+    setDirty(true);
+  };
+
+  const handleUpdateEntry = (
+    dayOfWeek: number,
+    index: number,
+    patch: { professionalName?: string; specialty?: string }
+  ) => {
+    setDays((prev) =>
+      prev.map((d) =>
+        d.dayOfWeek === dayOfWeek
+          ? {
+              ...d,
+              items: d.items.map((item, idx) => (idx === index ? { ...item, ...patch } : item)),
+            }
+          : d
+      )
+    );
+    setDirty(true);
+  };
+
+  const handleMoveEntry = (dayOfWeek: number, index: number, dir: -1 | 1) => {
+    setDays((prev) =>
+      prev.map((d) => {
+        if (d.dayOfWeek !== dayOfWeek) return d;
+        const target = index + dir;
+        if (target < 0 || target >= d.items.length) return d;
+        const nextItems = [...d.items];
+        [nextItems[index], nextItems[target]] = [nextItems[target], nextItems[index]];
+        return { ...d, items: nextItems.map((it, i) => ({ ...it, sortOrder: i })) };
+      })
+    );
+    setDirty(true);
+  };
+
+  const handleRemoveEntry = (dayOfWeek: number, index: number) => {
+    setDays((prev) =>
+      prev.map((d) =>
+        d.dayOfWeek === dayOfWeek
+          ? { ...d, items: d.items.filter((_, idx) => idx !== index) }
+          : d
+      )
+    );
+    setDirty(true);
+  };
+
+  const handleQuickCreateProfessional = async (
+    displayName: string,
+    defaultSpecialty: string,
+    linkCurrentUnit: boolean
+  ) => {
+    const created = await marketingApi.createProfessional({
+      displayName,
+      defaultSpecialty,
+      unitIds: linkCurrentUnit && selectedUnitId ? [selectedUnitId] : [],
+      active: true,
+    });
+    const updatedList = await marketingApi.listProfessionals();
+    setProfessionals(updatedList);
+    showToast("success", `Profissional "${created.displayName}" cadastrado com sucesso!`);
+    return created;
+  };
+
+  const handleSaveSchedule = async () => {
+    if (!selectedUnitId) return;
+    setSaving(true);
+    try {
+      const flatEntries = days.flatMap((d) =>
+        d.items.map((it, idx) => ({
+          dayOfWeek: d.dayOfWeek,
+          professionalId: it.professionalId,
+          professionalDisplayName: it.professionalName,
+          specialtyDisplayName: it.specialty,
+          sortOrder: idx,
+        }))
+      );
+
+      const saved = await marketingApi.saveWeeklySchedule({
+        unitId: selectedUnitId,
+        weekStartDate,
+        templateId: selectedTemplateId || null,
+        hideEmptyDays,
+        feedAspect,
+        splitMode,
+        storyLayoutMode,
+        caption: customCaption.trim() || null,
+        entries: flatEntries,
+      });
+
+      setDays(saved.days);
+      setWeekStartDate(saved.weekStartDate);
+      setDirty(false);
+      const history = await marketingApi.listSavedWeeks(selectedUnitId);
+      setSavedWeeks(history);
+      showToast("success", "Agenda da semana salva no banco de dados!");
+    } catch (err) {
+      showToast("error", err instanceof Error ? err.message : "Erro ao salvar agenda.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleCopyPreviousWeek = async () => {
+    if (!selectedUnitId) return;
+    setCopying(true);
+    try {
+      const copied = await marketingApi.copyPreviousWeek(selectedUnitId, weekStartDate);
+      setDays(copied.days);
+      setHideEmptyDays(copied.hideEmptyDays);
+      setFeedAspect(copied.feedAspect);
+      setSplitMode(copied.splitMode);
+      setStoryLayoutMode(copied.storyLayoutMode);
+      setDirty(false);
+      const history = await marketingApi.listSavedWeeks(selectedUnitId);
+      setSavedWeeks(history);
+      showToast("success", "Atendimentos copiados da semana anterior!");
+    } catch (err) {
+      showToast(
+        "error",
+        err instanceof Error ? err.message : "Nenhuma semana anterior encontrada para esta unidade."
+      );
+    } finally {
+      setCopying(false);
+    }
+  };
+
+  // Exportar PNG (1 ou 2 partes, 1x ou 2x)
+  const handleDownloadPng = async () => {
+    if (!currentUnit) return;
+    setExporting("png");
+    try {
+      const unitSlug = slugifyFilename(currentUnit.shortName);
+      const channelSlug = previewChannel === "STORY" ? "story" : "feed";
+      const total = layoutPlan.slides.length;
+
+      for (let i = 0; i < total; i++) {
+        const node = exportSlideRefs.current[i];
+        if (!node) continue;
+        const dataUrl = await renderElementToPngDataUrl(node, pngScale);
+        const suffix = total > 1 ? `-parte-${i + 1}-de-${total}` : "";
+        triggerDataUrlDownload(
+          dataUrl,
+          `agenda-${unitSlug}-${weekStartDate}-${channelSlug}${suffix}.png`
+        );
+      }
+      showToast(
+        "success",
+        total > 1
+          ? `Baixadas as ${total} partes (${channelSlug.toUpperCase()}) em PNG!`
+          : `Imagem PNG (${channelSlug.toUpperCase()}) baixada com sucesso!`
+      );
+    } catch (err) {
+      showToast("error", err instanceof Error ? err.message : "Erro ao gerar imagem PNG.");
+    } finally {
+      setExporting(null);
+    }
+  };
+
+  // Exportar PDF Clicável (WhatsApp + Telefone + Google Maps)
+  const handleDownloadClickablePdf = async () => {
+    if (!currentUnit) return;
+    setExporting("pdf");
+    try {
+      const nodes = layoutPlan.slides
+        .map((_, i) => exportSlideRefs.current[i])
+        .filter((el): el is HTMLDivElement => el !== null);
+      if (nodes.length === 0) return;
+
+      const unitSlug = slugifyFilename(currentUnit.shortName);
+      const channelSlug = previewChannel === "STORY" ? "story" : "feed";
+      await exportSlidesToClickablePdf(
+        nodes,
+        `agenda-${unitSlug}-${weekStartDate}-${channelSlug}-clicavel.pdf`
+      );
+      showToast("success", "PDF clicável (com links de WhatsApp e Mapa) gerado com sucesso!");
+    } catch (err) {
+      showToast("error", err instanceof Error ? err.message : "Erro ao gerar PDF clicável.");
+    } finally {
+      setExporting(null);
+    }
+  };
+
+  // Exportar ZIP em lote com Feed + Story de TODAS as unidades ativas que têm agenda na semana!
+  const handleDownloadBatchZip = async () => {
+    setExporting("zip");
+    try {
+      const allSchedules: WeeklyScheduleArtData[] = await marketingApi.getBatchForWeek(
+        weekStartDate
+      );
+      const withItems = allSchedules.filter((s) => s.days.some((d) => d.items.length > 0));
+
+      if (withItems.length === 0) {
+        showToast("error", "Nenhuma unidade possui atendimentos salvos nesta semana ainda.");
+        setExporting(null);
+        return;
+      }
+
+      const zip = new JSZip();
+
+      for (const sched of withItems) {
+        const unitSlug = slugifyFilename(sched.unit.shortName);
+        const folder = zip.folder(unitSlug);
+        if (!folder) continue;
+
+        folder.file("legenda.txt", sched.caption || sched.generatedCaption);
+
+        for (const ch of ["FEED", "STORY"] as ArtChannel[]) {
+          const plan = computeScheduleLayoutPlan({
+            days: sched.days,
+            hideEmptyDays: sched.hideEmptyDays,
+            channel: ch,
+            feedAspect: sched.feedAspect,
+            splitMode: sched.splitMode,
+            storyLayoutMode: sched.storyLayoutMode,
+            contactsCount: sched.unit.contacts.length,
+          });
+
+          for (const sl of plan.slides) {
+            setBatchRenderQueue({
+              unit: sched.unit,
+              template: sched.template,
+              channel: ch,
+              metrics: plan.metrics,
+              slide: sl,
+            });
+
+            // Aguarda 2 frames de pintura para garantir layout/DOM estável
+            await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+
+            if (batchCanvasRef.current) {
+              const dataUrl = await renderElementToPngDataUrl(batchCanvasRef.current, pngScale);
+              const blob = dataUrlToBlob(dataUrl);
+              const partSuffix =
+                plan.slides.length > 1 ? `-parte-${sl.partIndex}-de-${plan.slides.length}` : "";
+              folder.file(
+                `agenda-${unitSlug}-${sched.weekStartDate}-${ch.toLowerCase()}${partSuffix}.png`,
+                blob
+              );
+            }
+          }
+        }
+      }
+
+      setBatchRenderQueue(null);
+      const zipBlob = await zip.generateAsync({ type: "blob" });
+      const url = URL.createObjectURL(zipBlob);
+      triggerDataUrlDownload(url, `agendas-abbac-${weekStartDate}-feed-e-stories.zip`);
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+      showToast(
+        "success",
+        `ZIP gerado com Feed + Story + legendas de ${withItems.length} unidade(s)!`
+      );
+    } catch (err) {
+      setBatchRenderQueue(null);
+      showToast("error", err instanceof Error ? err.message : "Erro ao gerar pacote ZIP.");
+    } finally {
+      setExporting(null);
+    }
+  };
+
+  const handleCopyCaption = async () => {
+    if (!liveCaption) return;
+    await navigator.clipboard.writeText(liveCaption);
+    setCopiedCaption(true);
+    showToast("success", "Legenda copiada! Agora é só colar no Instagram ou WhatsApp.");
+    setTimeout(() => setCopiedCaption(false), 2500);
+  };
+
+  // Fator de redução visual só para encaixar a prévia bonitinha na coluna da direita
+  const previewDisplayWidth = previewChannel === "STORY" ? 360 : 440;
+  const previewScale = previewDisplayWidth / layoutPlan.metrics.width;
+  const previewDisplayHeight = Math.round(layoutPlan.metrics.height * previewScale);
+
+  return (
+    <SgcShell activeTab={activeTab} onSelectTab={setActiveTab}>
+      {/* Notificação flutuante */}
+      {toast && (
+        <div
+          className={`fixed bottom-5 right-5 z-50 px-4 py-3 rounded-xl shadow-lg text-sm font-semibold flex items-center gap-2 border ${
+            toast.type === "success"
+              ? "bg-emerald-950 text-emerald-50 border-emerald-700"
+              : "bg-red-950 text-red-50 border-red-700"
+          }`}
+        >
+          {toast.type === "success" ? (
+            <Check className="w-4 h-4 text-emerald-400" />
+          ) : (
+            <AlertTriangle className="w-4 h-4 text-red-400" />
+          )}
+          {toast.text}
+        </div>
+      )}
+
+      {backendError && (
+        <div className="mb-5 p-4 rounded-2xl bg-red-50 border border-red-200 text-red-800 text-sm flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <strong>Servidor Java desconectado:</strong> {backendError}
+          </div>
+          <button
+            type="button"
+            onClick={loadMasterData}
+            className="px-3 py-1.5 rounded-lg bg-red-600 text-white text-xs font-semibold hover:bg-red-700"
+          >
+            Tentar novamente
+          </button>
+        </div>
+      )}
+
+      {loading ? (
+        <div className="flex items-center justify-center py-24 text-slate-500 gap-2">
+          <Loader2 className="w-5 h-5 animate-spin text-[#3B438D]" />
+          Carregando estúdio de artes...
+        </div>
+      ) : activeTab === "unidades" ? (
+        <UnitsManager units={units} templates={templates} onChanged={loadMasterData} />
+      ) : activeTab === "profissionais" ? (
+        <ProfessionalsManager
+          professionals={professionals}
+          units={units}
+          onChanged={loadMasterData}
+        />
+      ) : activeTab === "bases" ? (
+        <TemplatesManager templates={templates} onChanged={loadMasterData} />
+      ) : (
+        <div className="space-y-5">
+          {/* Cabeçalho da Página */}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#3B438D] bg-indigo-50 px-2.5 py-1 rounded-full mb-1">
+                <Sparkles className="w-3.5 h-3.5" />
+                Estúdio de Marketing • Feed & Stories
+              </div>
+              <h1 className="text-2xl font-bold text-slate-900">
+                Gerador de Agenda Médica Semanal
+              </h1>
+            </div>
+
+            <button
+              type="button"
+              onClick={handleDownloadBatchZip}
+              disabled={exporting !== null}
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-slate-900 text-white text-xs font-bold hover:bg-slate-800 transition disabled:opacity-50 shadow-xs"
+              title="Gera um arquivo ZIP contendo Feed + Story + Legenda de todas as unidades salvas nesta semana"
+            >
+              {exporting === "zip" ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <Archive className="w-4 h-4" />
+              )}
+              {exporting === "zip" ? "Montando ZIP..." : "Baixar Lote da Semana (ZIP)"}
+            </button>
+          </div>
+
+          {/* Grade Principal: Editor à esquerda + Prévia Viva à direita */}
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
+            <div className="xl:col-span-7">
+              <ScheduleEditorPanel
+                units={units}
+                selectedUnitId={selectedUnitId}
+                onSelectUnit={setSelectedUnitId}
+                weekStartDate={weekStartDate}
+                onChangeWeekStartDate={setWeekStartDate}
+                savedWeeks={savedWeeks}
+                templates={templates}
+                selectedTemplateId={selectedTemplateId}
+                onSelectTemplate={(id) => {
+                  setSelectedTemplateId(id);
+                  setDirty(true);
+                }}
+                hideEmptyDays={hideEmptyDays}
+                onToggleHideEmptyDays={(v) => {
+                  setHideEmptyDays(v);
+                  setDirty(true);
+                }}
+                feedAspect={feedAspect}
+                onChangeFeedAspect={(v) => {
+                  setFeedAspect(v);
+                  setDirty(true);
+                }}
+                splitMode={splitMode}
+                onChangeSplitMode={(v) => {
+                  setSplitMode(v);
+                  setDirty(true);
+                }}
+                storyLayoutMode={storyLayoutMode}
+                onChangeStoryLayoutMode={(v) => {
+                  setStoryLayoutMode(v);
+                  setDirty(true);
+                }}
+                days={days}
+                professionals={professionals}
+                onAddEntry={handleAddEntry}
+                onUpdateEntry={handleUpdateEntry}
+                onMoveEntry={handleMoveEntry}
+                onRemoveEntry={handleRemoveEntry}
+                onQuickCreateProfessional={handleQuickCreateProfessional}
+                onCopyPreviousWeek={handleCopyPreviousWeek}
+                onSave={handleSaveSchedule}
+                saving={saving}
+                copying={copying}
+                dirty={dirty}
+              />
+            </div>
+
+            {/* Coluna da Prévia em Tempo Real + Exportação + Legenda */}
+            <div className="xl:col-span-5 xl:sticky xl:top-5 space-y-4">
+              <div className="bg-white rounded-2xl border border-slate-200/80 p-4 md:p-5 shadow-xs space-y-4">
+                {/* Seletor Feed vs Story */}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="inline-flex p-1 rounded-xl bg-slate-100 border border-slate-200">
+                    <button
+                      type="button"
+                      onClick={() => setPreviewChannel("FEED")}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition ${
+                        previewChannel === "FEED"
+                          ? "bg-[#3B438D] text-white shadow-xs"
+                          : "text-slate-600 hover:text-slate-900"
+                      }`}
+                    >
+                      <Instagram className="w-3.5 h-3.5" />
+                      Feed ({feedAspect === "PORTRAIT_4_5" ? "1080×1350" : "1080×1440"})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPreviewChannel("STORY")}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition ${
+                        previewChannel === "STORY"
+                          ? "bg-[#3B438D] text-white shadow-xs"
+                          : "text-slate-600 hover:text-slate-900"
+                      }`}
+                    >
+                      <Smartphone className="w-3.5 h-3.5" />
+                      Story (1080×1920)
+                    </button>
+                  </div>
+
+                  {previewChannel === "STORY" && (
+                    <label className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-600 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={showStorySafeGuides}
+                        onChange={(e) => setShowStorySafeGuides(e.target.checked)}
+                        className="accent-[#3B438D]"
+                      />
+                      <Eye className="w-3.5 h-3.5" />
+                      Guias de área segura
+                    </label>
+                  )}
+                </div>
+
+                {/* Alerta Inteligente de Proteção de Espaço (Overflow -> Sugestão/Divisão em 2 Posts!) */}
+                {layoutPlan.overflowInSinglePost && (
+                  <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-300/80 text-amber-950 text-xs space-y-2">
+                    <div className="flex items-start gap-2">
+                      <SplitSquareVertical className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                      <div>
+                        <div className="font-bold">
+                          {layoutPlan.slides.length > 1
+                            ? "Agenda dividida automaticamente em 2 posts para manter a leitura perfeita!"
+                            : "Atenção: muitos atendimentos para caber em 1 único post com boa leitura."}
+                        </div>
+                        <p className="text-amber-900/80 mt-0.5 leading-relaxed">
+                          {layoutPlan.slides.length > 1
+                            ? "Os atendimentos ultrapassaram o limite confortável da área da agenda (div-agenda). O sistema separou em Parte 1 e Parte 2 para nada ficar espremido ou cortado."
+                            : "Você forçou 1 post único; o texto foi reduzido ao máximo para não invadir o rodapé. Recomendamos ativar a divisão em 2 posts (Carrossel)."}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5 pl-6">
+                      {splitMode !== "AUTO" && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSplitMode("AUTO");
+                            setDirty(true);
+                          }}
+                          className="px-2.5 py-1 rounded-lg bg-amber-700 text-white font-semibold hover:bg-amber-800"
+                        >
+                          Usar Divisão Automática (2 Posts)
+                        </button>
+                      )}
+                      {splitMode !== "SINGLE" && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSplitMode("SINGLE");
+                            setDirty(true);
+                          }}
+                          className="px-2.5 py-1 rounded-lg bg-white border border-amber-300 text-amber-900 font-semibold hover:bg-amber-100"
+                        >
+                          Forçar em 1 Post só
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {/* Alternador Parte 1 / Parte 2 quando dividido em 2 posts */}
+                {layoutPlan.slides.length > 1 && (
+                  <div className="flex items-center justify-center gap-2">
+                    {layoutPlan.slides.map((sl, i) => (
+                      <button
+                        key={sl.partIndex}
+                        type="button"
+                        onClick={() => setActiveSlideIdx(i)}
+                        className={`px-3.5 py-1.5 rounded-full text-xs font-bold transition border ${
+                          activeSlideIdx === i
+                            ? "bg-[#238B1E] text-white border-[#238B1E]"
+                            : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100"
+                        }`}
+                      >
+                        {sl.partLabel ?? `Parte ${sl.partIndex}/${sl.totalParts}`}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {/* Moldura da Prévia Ao Vivo (escala visual limpa mantendo 1080x1440 / 1080x1920 real) */}
+                <div className="flex flex-col items-center">
+                  <div
+                    className="rounded-xl overflow-hidden shadow-md border border-slate-200 bg-white"
+                    style={{
+                      width: `${previewDisplayWidth}px`,
+                      height: `${previewDisplayHeight}px`,
+                      position: "relative",
+                    }}
+                  >
+                    {currentUnit && currentTemplate && activeSlide && (
+                      <div
+                        style={{
+                          transform: `scale(${previewScale})`,
+                          transformOrigin: "top left",
+                          width: `${layoutPlan.metrics.width}px`,
+                          height: `${layoutPlan.metrics.height}px`,
+                        }}
+                      >
+                        <ScheduleArtCanvas
+                          unit={currentUnit}
+                          template={currentTemplate}
+                          channel={previewChannel}
+                          metrics={layoutPlan.metrics}
+                          slide={activeSlide}
+                          showStorySafeGuides={showStorySafeGuides}
+                        />
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Barra de diagnóstico discreta da div-agenda */}
+                  {activeSlide && (
+                    <div className="mt-2.5 flex flex-wrap items-center justify-center gap-2 text-[11px] text-slate-500">
+                      <span>
+                        {layoutPlan.metrics.width} × {layoutPlan.metrics.height} px
+                      </span>
+                      <span>•</span>
+                      <span>
+                        {activeSlide.columns === 1 ? "1 coluna" : "2 colunas balanceadas"}
+                      </span>
+                      <span>•</span>
+                      <span>Densidade {Math.round(activeSlide.scale * 100)}%</span>
+                      <span>•</span>
+                      <span>
+                        {layoutPlan.totalItemsCount}{" "}
+                        {layoutPlan.totalItemsCount === 1 ? "atendimento" : "atendimentos"}
+                      </span>
+                    </div>
+                  )}
+                </div>
+
+                {/* Botões de Download: PNG (1x/2x) + PDF Clicável */}
+                <div className="space-y-2 pt-2 border-t border-slate-100">
+                  <div className="flex items-center justify-between text-xs text-slate-600">
+                    <span className="font-semibold">Qualidade do PNG:</span>
+                    <div className="inline-flex gap-1">
+                      <button
+                        type="button"
+                        onClick={() => setPngScale(1)}
+                        className={`px-2 py-0.5 rounded-md font-semibold ${
+                          pngScale === 1
+                            ? "bg-slate-800 text-white"
+                            : "bg-slate-100 text-slate-600"
+                        }`}
+                      >
+                        1x ({layoutPlan.metrics.width}px)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPngScale(2)}
+                        className={`px-2 py-0.5 rounded-md font-semibold ${
+                          pngScale === 2
+                            ? "bg-slate-800 text-white"
+                            : "bg-slate-100 text-slate-600"
+                        }`}
+                      >
+                        2x HD ({layoutPlan.metrics.width * 2}px)
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={handleDownloadPng}
+                      disabled={exporting !== null || !currentUnit}
+                      className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#3B438D] text-white text-xs font-bold hover:bg-[#2d3573] transition disabled:opacity-50"
+                    >
+                      {exporting === "png" ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <Download className="w-4 h-4" />
+                      )}
+                      {layoutPlan.slides.length > 1
+                        ? `Baixar ${layoutPlan.slides.length} PNGs`
+                        : "Baixar PNG"}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={handleDownloadClickablePdf}
+                      disabled={exporting !== null || !currentUnit}
+                      className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#238B1E] text-white text-xs font-bold hover:bg-[#1a6e16] transition disabled:opacity-50"
+                      title="Gera PDF com botões invisíveis clicáveis sobre os WhatsApps e endereço"
+                    >
+                      {exporting === "pdf" ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <FileText className="w-4 h-4" />
+                      )}
+                      Baixar PDF Clicável
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {/* Cartão de Legenda Pronta para Instagram e WhatsApp */}
+              <div className="bg-white rounded-2xl border border-slate-200/80 p-4 shadow-xs space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-xs font-bold text-slate-800">
+                    Legenda Pronta (Instagram / WhatsApp)
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {customCaption.trim().length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCustomCaption("");
+                          setDirty(true);
+                        }}
+                        className="text-[11px] text-slate-500 hover:text-slate-800 underline"
+                      >
+                        Restaurar automática
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={handleCopyCaption}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-50 text-[#3B438D] text-xs font-bold hover:bg-indigo-100"
+                    >
+                      {copiedCaption ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                      {copiedCaption ? "Copiada!" : "Copiar legenda"}
+                    </button>
+                  </div>
+                </div>
+                <textarea
+                  value={liveCaption}
+                  onChange={(e) => {
+                    setCustomCaption(e.target.value);
+                    setDirty(true);
+                  }}
+                  rows={6}
+                  className="w-full p-3 rounded-xl border border-slate-200 text-xs text-slate-700 font-mono leading-relaxed focus:outline-none focus:border-[#3B438D]"
+                />
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Dock fora da tela em resolução real (sem CSS scale!) para exportação PNG e PDF pixel-perfect */}
+      <div
+        aria-hidden="true"
+        style={{
+          position: "fixed",
+          left: "-12000px",
+          top: 0,
+          pointerEvents: "none",
+          zIndex: -1,
+        }}
+      >
+        {currentUnit &&
+          currentTemplate &&
+          layoutPlan.slides.map((sl, i) => (
+            <ScheduleArtCanvas
+              key={`export-${previewChannel}-${sl.partIndex}-${layoutPlan.slides.length}`}
+              unit={currentUnit}
+              template={currentTemplate}
+              channel={previewChannel}
+              metrics={layoutPlan.metrics}
+              slide={sl}
+              showStorySafeGuides={false}
+              canvasRef={(el) => {
+                exportSlideRefs.current[i] = el;
+              }}
+            />
+          ))}
+
+        {batchRenderQueue && (
+          <ScheduleArtCanvas
+            unit={batchRenderQueue.unit}
+            template={batchRenderQueue.template}
+            channel={batchRenderQueue.channel}
+            metrics={batchRenderQueue.metrics}
+            slide={batchRenderQueue.slide}
+            showStorySafeGuides={false}
+            canvasRef={batchCanvasRef}
+          />
+        )}
+      </div>
+    </SgcShell>
+  );
+}
