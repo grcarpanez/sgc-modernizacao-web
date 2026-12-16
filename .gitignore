@@ -33,8 +33,9 @@
 *.dfm
 *.res
 
-# 3. Arquivos de Remessa Gráfica, CNAB Bancário, Planilhas e Documentos Auxiliares (Contêm Dados Reais)
+# 3. Arquivos de Remessa Gráfica, CNAB Bancário, Planilhas, Uploads Locais e Documentos Auxiliares (Contêm Dados Reais)
 documentos_auxiliares/
+backend/uploads/
 REMESSA*
 REMADESAO*
 SEG_VIA*
@@ -88,6 +89,7 @@ out/
 dist/
 build/
 .turbo/
+*.tsbuildinfo
 
 target/
 *.jar
