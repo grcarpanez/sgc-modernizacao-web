@@ -13,3 +13,7 @@ spring:
   flyway:
     enabled: true
     locations: classpath:db/migration
+
+app:
+  marketing:
+    upload-dir: ${java.io.tmpdir}/sgc-marketing-test-uploads

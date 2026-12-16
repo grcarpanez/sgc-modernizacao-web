@@ -22,6 +22,8 @@ public record MarketingTemplateRequest(
         String footerCtaText,
         String backgroundImageFeedUrl,
         String backgroundImageStoryUrl,
+        String feedLayoutJson,
+        String storyLayoutJson,
         boolean isDefault,
         boolean active
 ) {

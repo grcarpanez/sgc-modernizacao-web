@@ -54,6 +54,12 @@ public class TmpMarketingTemplate {
     @Column(name = "background_image_story_url", columnDefinition = "TEXT")
     private String backgroundImageStoryUrl;
 
+    @Column(name = "feed_layout_json", columnDefinition = "TEXT")
+    private String feedLayoutJson;
+
+    @Column(name = "story_layout_json", columnDefinition = "TEXT")
+    private String storyLayoutJson;
+
     @Column(name = "is_default", nullable = false)
     private boolean isDefault = false;
 
@@ -109,6 +115,10 @@ public class TmpMarketingTemplate {
     public void setBackgroundImageFeedUrl(String backgroundImageFeedUrl) { this.backgroundImageFeedUrl = backgroundImageFeedUrl; }
     public String getBackgroundImageStoryUrl() { return backgroundImageStoryUrl; }
     public void setBackgroundImageStoryUrl(String backgroundImageStoryUrl) { this.backgroundImageStoryUrl = backgroundImageStoryUrl; }
+    public String getFeedLayoutJson() { return feedLayoutJson; }
+    public void setFeedLayoutJson(String feedLayoutJson) { this.feedLayoutJson = feedLayoutJson; }
+    public String getStoryLayoutJson() { return storyLayoutJson; }
+    public void setStoryLayoutJson(String storyLayoutJson) { this.storyLayoutJson = storyLayoutJson; }
     public boolean isDefault() { return isDefault; }
     public void setDefault(boolean aDefault) { isDefault = aDefault; }
     public boolean isActive() { return active; }

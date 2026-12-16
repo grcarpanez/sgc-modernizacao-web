@@ -1,4 +1,5 @@
 export type PostType = "AGENDA_SEMANAL" | "CARROSSEL_DIA" | "AVISO" | "CAMPANHA";
+export type ServiceItemType = "CONSULTA" | "EXAME" | "SERVICO";
 export type FeedAspect = "PORTRAIT_3_4" | "PORTRAIT_4_5";
 export type SplitMode = "AUTO" | "SINGLE" | "SPLIT_2";
 export type StoryLayoutMode = "AUTO" | "ONE_COLUMN" | "TWO_COLUMNS";
@@ -26,6 +27,8 @@ export interface MarketingTemplate {
   footerCtaText: string;
   backgroundImageFeedUrl: string | null;
   backgroundImageStoryUrl: string | null;
+  feedLayoutJson: string | null;
+  storyLayoutJson: string | null;
   isDefault: boolean;
   active: boolean;
 }
@@ -45,6 +48,8 @@ export interface MarketingTemplateRequest {
   footerCtaText: string;
   backgroundImageFeedUrl?: string | null;
   backgroundImageStoryUrl?: string | null;
+  feedLayoutJson?: string | null;
+  storyLayoutJson?: string | null;
   isDefault: boolean;
   active: boolean;
 }
@@ -78,15 +83,21 @@ export interface MarketingUnitRequest {
 
 export interface MarketingProfessional {
   id: string;
+  itemType: ServiceItemType;
   displayName: string;
   defaultSpecialty: string;
+  crm: string | null;
+  photoUrl: string | null;
   unitIds: string[];
   active: boolean;
 }
 
 export interface MarketingProfessionalRequest {
+  itemType: ServiceItemType;
   displayName: string;
   defaultSpecialty: string;
+  crm?: string | null;
+  photoUrl?: string | null;
   unitIds: string[];
   active?: boolean;
 }
@@ -94,8 +105,11 @@ export interface MarketingProfessionalRequest {
 export interface ScheduleItem {
   id: string | null;
   professionalId: string | null;
+  itemType?: ServiceItemType;
   specialty: string;
   professionalName: string;
+  crm?: string | null;
+  photoUrl?: string | null;
   sortOrder: number;
 }
 

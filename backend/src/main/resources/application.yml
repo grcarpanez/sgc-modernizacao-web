@@ -4,6 +4,10 @@ server:
 spring:
   application:
     name: sgc-backend
+  servlet:
+    multipart:
+      max-file-size: 15MB
+      max-request-size: 20MB
   threads:
     virtual:
       enabled: true

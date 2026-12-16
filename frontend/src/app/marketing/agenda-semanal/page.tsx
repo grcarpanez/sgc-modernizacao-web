@@ -16,19 +16,22 @@ import {
   Sparkles,
   SplitSquareVertical,
 } from "lucide-react";
-import { SgcShell } from "@/components/layout/SgcShell";
+import { SgcShell, type SgcTab } from "@/components/layout/SgcShell";
 import { ScheduleArtCanvas } from "@/components/marketing/ScheduleArtCanvas";
 import { ScheduleEditorPanel } from "@/components/marketing/ScheduleEditorPanel";
 import { UnitsManager } from "@/components/marketing/UnitsManager";
 import { ProfessionalsManager } from "@/components/marketing/ProfessionalsManager";
 import { TemplatesManager } from "@/components/marketing/TemplatesManager";
+import { ElementsLibraryManager } from "@/components/marketing/ElementsLibraryManager";
 import { marketingApi } from "@/lib/api";
 import {
   computeScheduleLayoutPlan,
+  extractAgendaBoxForChannel,
   slugifyFilename,
   type ComputedSlideLayout,
   type CanvasMetrics,
 } from "@/lib/layoutEngine";
+import type { MarketingElement } from "@/lib/studioTypes";
 import {
   dataUrlToBlob,
   exportSlidesToClickablePdf,
@@ -42,12 +45,22 @@ import type {
   MarketingProfessional,
   MarketingTemplate,
   MarketingUnit,
+  ServiceItemType,
   SplitMode,
   StoryLayoutMode,
   WeeklyScheduleArtData,
 } from "@/lib/types";
 
 const DEFAULT_SEED_WEEK = "2026-12-07";
+
+function normalizeKey(text: string): string {
+  return text
+    .trim()
+    .replace(/\s+/g, " ")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase();
+}
 
 function buildClientCaption(unit: MarketingUnit, days: DaySchedule[]): string {
   const first = days[0];
@@ -65,7 +78,8 @@ function buildClientCaption(unit: MarketingUnit, days: DaySchedule[]): string {
     hasAny = true;
     lines.push(`🔹 ${day.weekday} (${day.dateLabel})`);
     for (const item of day.items) {
-      lines.push(`• ${item.specialty} — ${item.professionalName}`);
+      const prof = item.professionalName.trim();
+      lines.push(prof ? `• ${item.specialty} — ${prof}` : `• ${item.specialty}`);
     }
     lines.push("");
   }
@@ -84,33 +98,63 @@ function buildClientCaption(unit: MarketingUnit, days: DaySchedule[]): string {
 }
 
 export default function AgendaSemanalPage() {
-  const [activeTab, setActiveTab] = useState<"agenda" | "unidades" | "profissionais" | "bases">(
-    "agenda"
-  );
+  const [activeTab, setActiveTab] = useState<SgcTab>("agenda");
 
   const [units, setUnits] = useState<MarketingUnit[]>([]);
   const [professionals, setProfessionals] = useState<MarketingProfessional[]>([]);
   const [templates, setTemplates] = useState<MarketingTemplate[]>([]);
+  const [elements, setElements] = useState<MarketingElement[]>([]);
 
   const [selectedUnitId, setSelectedUnitId] = useState<string>("");
   const [weekStartDate, setWeekStartDate] = useState<string>(DEFAULT_SEED_WEEK);
   const [savedWeeks, setSavedWeeks] = useState<string[]>([]);
 
-  // Estado editável da semana atual
+  // Estado editável da semana atual (Feed oficial Instagram 1080×1350 padrão!)
   const [selectedTemplateId, setSelectedTemplateId] = useState<string>("");
   const [hideEmptyDays, setHideEmptyDays] = useState<boolean>(true);
-  const [feedAspect, setFeedAspect] = useState<FeedAspect>("PORTRAIT_3_4");
+  const [feedAspect, setFeedAspect] = useState<FeedAspect>("PORTRAIT_4_5");
   const [splitMode, setSplitMode] = useState<SplitMode>("AUTO");
   const [storyLayoutMode, setStoryLayoutMode] = useState<StoryLayoutMode>("AUTO");
   const [days, setDays] = useState<DaySchedule[]>([]);
   const [customCaption, setCustomCaption] = useState<string>("");
   const [dirty, setDirty] = useState(false);
+  const [autoSaveDelayMs, setAutoSaveDelayMs] = useState<number>(150);
+  const [changeVersion, setChangeVersion] = useState<number>(0);
+
+  // Controle seguro do salvamento automático (evita corrida entre cliques rápidos e nunca perde texto digitado!)
+  const loadedKeyRef = useRef<string>("");
+  const changeVersionRef = useRef<number>(0);
+  const savingInFlightRef = useRef<boolean>(false);
+  const pendingResaveRef = useRef<boolean>(false);
+
+  const markDirty = useCallback((mode: "immediate" | "debounced" = "immediate") => {
+    changeVersionRef.current += 1;
+    setChangeVersion(changeVersionRef.current);
+    setAutoSaveDelayMs(mode === "immediate" ? 150 : 800);
+    setDirty(true);
+  }, []);
 
   // Estado de visualização / exportação
   const [previewChannel, setPreviewChannel] = useState<ArtChannel>("FEED");
   const [activeSlideIdx, setActiveSlideIdx] = useState<number>(0);
   const [showStorySafeGuides, setShowStorySafeGuides] = useState<boolean>(false);
   const [pngScale, setPngScale] = useState<1 | 2>(2);
+  const [previewMaxWidth, setPreviewMaxWidth] = useState<number>(440);
+  const previewContainerRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const el = previewContainerRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const updateWidth = () => {
+      if (el.clientWidth > 0) {
+        setPreviewMaxWidth(Math.floor(el.clientWidth));
+      }
+    };
+    updateWidth();
+    const ro = new ResizeObserver(updateWidth);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [activeTab]);
 
   // Estados de carregamento e feedback
   const [loading, setLoading] = useState<boolean>(true);
@@ -142,14 +186,16 @@ export default function AgendaSemanalPage() {
   const loadMasterData = useCallback(async () => {
     try {
       setBackendError(null);
-      const [uList, pList, tList] = await Promise.all([
+      const [uList, pList, tList, eList] = await Promise.all([
         marketingApi.listUnits(false),
         marketingApi.listProfessionals(),
         marketingApi.listTemplates(),
+        marketingApi.listElements(),
       ]);
       setUnits(uList);
       setProfessionals(pList);
       setTemplates(tList);
+      setElements(eList);
       setSelectedUnitId((prev) => {
         if (prev && uList.some((u) => u.id === prev)) return prev;
         const limaDuarte = uList.find((u) => u.shortName.toLowerCase().includes("lima duarte"));
@@ -168,6 +214,7 @@ export default function AgendaSemanalPage() {
 
   const loadSchedule = useCallback(async (unitId: string, dateStr: string) => {
     if (!unitId) return;
+    loadedKeyRef.current = "";
     try {
       const [data, history] = await Promise.all([
         marketingApi.getWeeklySchedule(unitId, dateStr),
@@ -182,6 +229,7 @@ export default function AgendaSemanalPage() {
       setDays(data.days);
       setCustomCaption(data.caption ?? "");
       setSavedWeeks(history);
+      loadedKeyRef.current = `${unitId}|${data.weekStartDate}`;
       setDirty(false);
       setActiveSlideIdx(0);
     } catch (err) {
@@ -216,8 +264,9 @@ export default function AgendaSemanalPage() {
     [templates, selectedTemplateId]
   );
 
-  // Calcula o plano de layout (Feed e Story) com trava de div-agenda + sugestão/divisão em 2 posts!
+  // Calcula o plano de layout (Feed 1080x1350 e Story 1080x1920) respeitando a área demarcada na Base + divisão em 2 posts!
   const layoutPlan = useMemo(() => {
+    const customAgendaBox = extractAgendaBoxForChannel(currentTemplate, previewChannel);
     return computeScheduleLayoutPlan({
       days,
       hideEmptyDays,
@@ -226,8 +275,18 @@ export default function AgendaSemanalPage() {
       splitMode,
       storyLayoutMode,
       contactsCount: currentUnit?.contacts.length ?? 0,
+      customAgendaBox,
     });
-  }, [days, hideEmptyDays, previewChannel, feedAspect, splitMode, storyLayoutMode, currentUnit]);
+  }, [
+    days,
+    hideEmptyDays,
+    previewChannel,
+    feedAspect,
+    splitMode,
+    storyLayoutMode,
+    currentUnit,
+    currentTemplate,
+  ]);
 
   // Mantém o índice de slide válido se alternar entre 1 e 2 posts
   useEffect(() => {
@@ -244,11 +303,28 @@ export default function AgendaSemanalPage() {
     return buildClientCaption(currentUnit, days);
   }, [customCaption, currentUnit, days]);
 
-  // Ações de edição na semana
+  // Ações de edição na semana (com trava anti-duplicidade no mesmo dia!)
   const handleAddEntry = (
     dayOfWeek: number,
     entry: { professionalId: string | null; professionalName: string; specialty: string }
   ) => {
+    const targetDay = days.find((d) => d.dayOfWeek === dayOfWeek);
+    if (targetDay) {
+      const targetName = normalizeKey(entry.professionalName);
+      const targetSpec = normalizeKey(entry.specialty);
+      const alreadyExists = targetDay.items.some(
+        (it) =>
+          (entry.professionalId && it.professionalId === entry.professionalId) ||
+          (normalizeKey(it.professionalName) === targetName &&
+            normalizeKey(it.specialty) === targetSpec)
+      );
+      if (alreadyExists) {
+        const label = entry.professionalName.trim() || entry.specialty;
+        showToast("error", `"${label}" já está na agenda de ${targetDay.weekday}.`);
+        return;
+      }
+    }
+
     setDays((prev) =>
       prev.map((d) =>
         d.dayOfWeek === dayOfWeek
@@ -268,7 +344,7 @@ export default function AgendaSemanalPage() {
           : d
       )
     );
-    setDirty(true);
+    markDirty("immediate");
   };
 
   const handleUpdateEntry = (
@@ -286,7 +362,7 @@ export default function AgendaSemanalPage() {
           : d
       )
     );
-    setDirty(true);
+    markDirty("debounced");
   };
 
   const handleMoveEntry = (dayOfWeek: number, index: number, dir: -1 | 1) => {
@@ -300,7 +376,7 @@ export default function AgendaSemanalPage() {
         return { ...d, items: nextItems.map((it, i) => ({ ...it, sortOrder: i })) };
       })
     );
-    setDirty(true);
+    markDirty("immediate");
   };
 
   const handleRemoveEntry = (dayOfWeek: number, index: number) => {
@@ -311,64 +387,178 @@ export default function AgendaSemanalPage() {
           : d
       )
     );
-    setDirty(true);
+    markDirty("immediate");
   };
 
   const handleQuickCreateProfessional = async (
+    itemType: ServiceItemType,
     displayName: string,
     defaultSpecialty: string,
-    linkCurrentUnit: boolean
+    crm: string | null,
+    linkCurrentUnit: boolean,
+    photoUrl: string | null
   ) => {
     const created = await marketingApi.createProfessional({
+      itemType,
       displayName,
       defaultSpecialty,
+      crm,
+      photoUrl,
       unitIds: linkCurrentUnit && selectedUnitId ? [selectedUnitId] : [],
       active: true,
     });
     const updatedList = await marketingApi.listProfessionals();
     setProfessionals(updatedList);
-    showToast("success", `Profissional "${created.displayName}" cadastrado com sucesso!`);
+    const createdLabel = created.displayName?.trim() || created.defaultSpecialty;
+    showToast("success", `"${createdLabel}" cadastrado com sucesso!`);
     return created;
   };
 
-  const handleSaveSchedule = async () => {
-    if (!selectedUnitId) return;
-    setSaving(true);
-    try {
-      const flatEntries = days.flatMap((d) =>
-        d.items.map((it, idx) => ({
-          dayOfWeek: d.dayOfWeek,
-          professionalId: it.professionalId,
-          professionalDisplayName: it.professionalName,
-          specialtyDisplayName: it.specialty,
-          sortOrder: idx,
-        }))
-      );
+  const persistSchedule = useCallback(
+    async (silent: boolean) => {
+      if (!selectedUnitId) return;
+      const currentKey = `${selectedUnitId}|${weekStartDate}`;
+      if (loadedKeyRef.current !== currentKey) return;
 
-      const saved = await marketingApi.saveWeeklySchedule({
-        unitId: selectedUnitId,
-        weekStartDate,
-        templateId: selectedTemplateId || null,
-        hideEmptyDays,
-        feedAspect,
-        splitMode,
-        storyLayoutMode,
-        caption: customCaption.trim() || null,
-        entries: flatEntries,
-      });
+      // Valida especialidade/serviço obrigatório e duplicidades no mesmo dia (profissional é opcional para exames/serviços!)
+      for (const d of days) {
+        const seenIds = new Set<string>();
+        const seenKeys = new Set<string>();
+        for (const it of d.items) {
+          if (!it.specialty.trim()) {
+            if (!silent) {
+              showToast(
+                "error",
+                `Preencha a especialidade, exame ou serviço de todos os atendimentos de ${d.weekday} antes de salvar.`
+              );
+            }
+            return;
+          }
+          const friendly = it.professionalName.trim()
+            ? `${it.professionalName.trim()} (${it.specialty.trim()})`
+            : it.specialty.trim();
+          if (it.professionalId) {
+            if (seenIds.has(it.professionalId)) {
+              showToast(
+                "error",
+                `"${friendly}" está duplicado na agenda de ${d.weekday}. Remova a duplicidade antes de salvar.`
+              );
+              return;
+            }
+            seenIds.add(it.professionalId);
+          }
+          const key = `${normalizeKey(it.professionalName)}|${normalizeKey(it.specialty)}`;
+          if (seenKeys.has(key)) {
+            showToast(
+              "error",
+              `"${friendly}" está duplicado na agenda de ${d.weekday}. Remova a duplicidade antes de salvar.`
+            );
+            return;
+          }
+          seenKeys.add(key);
+        }
+      }
 
-      setDays(saved.days);
-      setWeekStartDate(saved.weekStartDate);
-      setDirty(false);
-      const history = await marketingApi.listSavedWeeks(selectedUnitId);
-      setSavedWeeks(history);
-      showToast("success", "Agenda da semana salva no banco de dados!");
-    } catch (err) {
-      showToast("error", err instanceof Error ? err.message : "Erro ao salvar agenda.");
-    } finally {
-      setSaving(false);
-    }
-  };
+      if (savingInFlightRef.current) {
+        pendingResaveRef.current = true;
+        return;
+      }
+
+      const versionAtStart = changeVersionRef.current;
+      savingInFlightRef.current = true;
+      setSaving(true);
+      try {
+        const flatEntries = days.flatMap((d) =>
+          d.items.map((it, idx) => ({
+            dayOfWeek: d.dayOfWeek,
+            professionalId: it.professionalId,
+            professionalDisplayName: it.professionalName.trim(),
+            specialtyDisplayName: it.specialty.trim(),
+            sortOrder: idx,
+          }))
+        );
+
+        const saved = await marketingApi.saveWeeklySchedule({
+          unitId: selectedUnitId,
+          weekStartDate,
+          templateId: selectedTemplateId || null,
+          hideEmptyDays,
+          feedAspect,
+          splitMode,
+          storyLayoutMode,
+          caption: customCaption.trim() || null,
+          entries: flatEntries,
+        });
+
+        // Só atualiza o estado de "salvo" se nada mais mudou enquanto o salvamento estava em andamento
+        if (changeVersionRef.current === versionAtStart) {
+          if (!silent) {
+            setDays(saved.days);
+          }
+          setDirty(false);
+        }
+
+        if (!savedWeeks.includes(saved.weekStartDate)) {
+          const history = await marketingApi.listSavedWeeks(selectedUnitId);
+          setSavedWeeks(history);
+        }
+
+        if (!silent) {
+          showToast("success", "Agenda da semana salva no banco de dados!");
+        }
+      } catch (err) {
+        showToast("error", err instanceof Error ? err.message : "Erro ao salvar agenda.");
+      } finally {
+        savingInFlightRef.current = false;
+        setSaving(false);
+        if (pendingResaveRef.current) {
+          pendingResaveRef.current = false;
+          setChangeVersion((v) => v + 1);
+        }
+      }
+    },
+    [
+      selectedUnitId,
+      weekStartDate,
+      selectedTemplateId,
+      hideEmptyDays,
+      feedAspect,
+      splitMode,
+      storyLayoutMode,
+      customCaption,
+      days,
+      savedWeeks,
+      showToast,
+    ]
+  );
+
+  const handleSaveSchedule = useCallback(async () => {
+    await persistSchedule(false);
+  }, [persistSchedule]);
+
+  // Salvamento automático: grava no banco assim que adiciona/remove/move médico (150ms) ou termina de digitar (800ms)
+  useEffect(() => {
+    if (!dirty || !selectedUnitId) return;
+    const currentKey = `${selectedUnitId}|${weekStartDate}`;
+    if (loadedKeyRef.current !== currentKey) return;
+
+    const timer = setTimeout(() => {
+      void persistSchedule(true);
+    }, autoSaveDelayMs);
+
+    return () => clearTimeout(timer);
+  }, [dirty, changeVersion, autoSaveDelayMs, selectedUnitId, weekStartDate, persistSchedule]);
+
+  // Aviso de segurança caso o navegador tente fechar nos poucos milissegundos antes de concluir o salvamento
+  useEffect(() => {
+    if (!dirty) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, [dirty]);
 
   const handleCopyPreviousWeek = async () => {
     if (!selectedUnitId) return;
@@ -475,6 +665,7 @@ export default function AgendaSemanalPage() {
         folder.file("legenda.txt", sched.caption || sched.generatedCaption);
 
         for (const ch of ["FEED", "STORY"] as ArtChannel[]) {
+          const customBox = extractAgendaBoxForChannel(sched.template, ch);
           const plan = computeScheduleLayoutPlan({
             days: sched.days,
             hideEmptyDays: sched.hideEmptyDays,
@@ -483,6 +674,7 @@ export default function AgendaSemanalPage() {
             splitMode: sched.splitMode,
             storyLayoutMode: sched.storyLayoutMode,
             contactsCount: sched.unit.contacts.length,
+            customAgendaBox: customBox,
           });
 
           for (const sl of plan.slides) {
@@ -536,8 +728,9 @@ export default function AgendaSemanalPage() {
     setTimeout(() => setCopiedCaption(false), 2500);
   };
 
-  // Fator de redução visual só para encaixar a prévia bonitinha na coluna da direita
-  const previewDisplayWidth = previewChannel === "STORY" ? 360 : 440;
+  // Fator de redução visual responsivo: encaixa 100% sem cortar laterais no celular nem no desktop
+  const desiredPreviewWidth = previewChannel === "STORY" ? 360 : 440;
+  const previewDisplayWidth = Math.max(220, Math.min(desiredPreviewWidth, previewMaxWidth));
   const previewScale = previewDisplayWidth / layoutPlan.metrics.width;
   const previewDisplayHeight = Math.round(layoutPlan.metrics.height * previewScale);
 
@@ -590,7 +783,13 @@ export default function AgendaSemanalPage() {
           onChanged={loadMasterData}
         />
       ) : activeTab === "bases" ? (
-        <TemplatesManager templates={templates} onChanged={loadMasterData} />
+        <TemplatesManager
+          templates={templates}
+          elements={elements}
+          onChanged={loadMasterData}
+        />
+      ) : activeTab === "elementos" ? (
+        <ElementsLibraryManager elements={elements} onChanged={loadMasterData} />
       ) : (
         <div className="space-y-5">
           {/* Cabeçalho da Página */}
@@ -635,27 +834,27 @@ export default function AgendaSemanalPage() {
                 selectedTemplateId={selectedTemplateId}
                 onSelectTemplate={(id) => {
                   setSelectedTemplateId(id);
-                  setDirty(true);
+                  markDirty("immediate");
                 }}
                 hideEmptyDays={hideEmptyDays}
                 onToggleHideEmptyDays={(v) => {
                   setHideEmptyDays(v);
-                  setDirty(true);
+                  markDirty("immediate");
                 }}
                 feedAspect={feedAspect}
                 onChangeFeedAspect={(v) => {
                   setFeedAspect(v);
-                  setDirty(true);
+                  markDirty("immediate");
                 }}
                 splitMode={splitMode}
                 onChangeSplitMode={(v) => {
                   setSplitMode(v);
-                  setDirty(true);
+                  markDirty("immediate");
                 }}
                 storyLayoutMode={storyLayoutMode}
                 onChangeStoryLayoutMode={(v) => {
                   setStoryLayoutMode(v);
-                  setDirty(true);
+                  markDirty("immediate");
                 }}
                 days={days}
                 professionals={professionals}
@@ -666,6 +865,7 @@ export default function AgendaSemanalPage() {
                 onQuickCreateProfessional={handleQuickCreateProfessional}
                 onCopyPreviousWeek={handleCopyPreviousWeek}
                 onSave={handleSaveSchedule}
+                onOpenBasesTab={() => setActiveTab("bases")}
                 saving={saving}
                 copying={copying}
                 dirty={dirty}
@@ -718,7 +918,7 @@ export default function AgendaSemanalPage() {
                   )}
                 </div>
 
-                {/* Alerta Inteligente de Proteção de Espaço (Overflow -> Sugestão/Divisão em 2 Posts!) */}
+                {/* Alerta Inteligente de Proteção de Espaço (Overflow -> Divisão automática em 2, 3, 4... quantos posts precisar!) */}
                 {layoutPlan.overflowInSinglePost && (
                   <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-300/80 text-amber-950 text-xs space-y-2">
                     <div className="flex items-start gap-2">
@@ -726,13 +926,13 @@ export default function AgendaSemanalPage() {
                       <div>
                         <div className="font-bold">
                           {layoutPlan.slides.length > 1
-                            ? "Agenda dividida automaticamente em 2 posts para manter a leitura perfeita!"
+                            ? `Agenda dividida automaticamente em ${layoutPlan.slides.length} posts para manter a leitura perfeita!`
                             : "Atenção: muitos atendimentos para caber em 1 único post com boa leitura."}
                         </div>
                         <p className="text-amber-900/80 mt-0.5 leading-relaxed">
                           {layoutPlan.slides.length > 1
-                            ? "Os atendimentos ultrapassaram o limite confortável da área da agenda (div-agenda). O sistema separou em Parte 1 e Parte 2 para nada ficar espremido ou cortado."
-                            : "Você forçou 1 post único; o texto foi reduzido ao máximo para não invadir o rodapé. Recomendamos ativar a divisão em 2 posts (Carrossel)."}
+                            ? `Os atendimentos ultrapassaram o limite confortável da área da agenda. O sistema dividiu automaticamente em ${layoutPlan.slides.length} partes equilibradas para nada ficar espremido ou cortado.`
+                            : "Você forçou 1 post único; o texto foi reduzido ao máximo para não invadir o rodapé. Recomendamos ativar a divisão automática em carrossel."}
                         </p>
                       </div>
                     </div>
@@ -742,11 +942,11 @@ export default function AgendaSemanalPage() {
                           type="button"
                           onClick={() => {
                             setSplitMode("AUTO");
-                            setDirty(true);
+                            markDirty("immediate");
                           }}
                           className="px-2.5 py-1 rounded-lg bg-amber-700 text-white font-semibold hover:bg-amber-800"
                         >
-                          Usar Divisão Automática (2 Posts)
+                          Usar Divisão Automática (Carrossel)
                         </button>
                       )}
                       {splitMode !== "SINGLE" && (
@@ -754,7 +954,7 @@ export default function AgendaSemanalPage() {
                           type="button"
                           onClick={() => {
                             setSplitMode("SINGLE");
-                            setDirty(true);
+                            markDirty("immediate");
                           }}
                           className="px-2.5 py-1 rounded-lg bg-white border border-amber-300 text-amber-900 font-semibold hover:bg-amber-100"
                         >
@@ -765,9 +965,9 @@ export default function AgendaSemanalPage() {
                   </div>
                 )}
 
-                {/* Alternador Parte 1 / Parte 2 quando dividido em 2 posts */}
+                {/* Alternador Parte 1 / Parte 2 / Parte 3... quando dividido em múltiplos posts */}
                 {layoutPlan.slides.length > 1 && (
-                  <div className="flex items-center justify-center gap-2">
+                  <div className="flex flex-wrap items-center justify-center gap-2">
                     {layoutPlan.slides.map((sl, i) => (
                       <button
                         key={sl.partIndex}
@@ -785,8 +985,8 @@ export default function AgendaSemanalPage() {
                   </div>
                 )}
 
-                {/* Moldura da Prévia Ao Vivo (escala visual limpa mantendo 1080x1440 / 1080x1920 real) */}
-                <div className="flex flex-col items-center">
+                {/* Moldura da Prévia Ao Vivo (escala visual limpa mantendo 1080x1350 / 1080x1920 real) */}
+                <div ref={previewContainerRef} className="w-full flex flex-col items-center">
                   <div
                     className="rounded-xl overflow-hidden shadow-md border border-slate-200 bg-white"
                     style={{
@@ -807,6 +1007,7 @@ export default function AgendaSemanalPage() {
                         <ScheduleArtCanvas
                           unit={currentUnit}
                           template={currentTemplate}
+                          elements={elements}
                           channel={previewChannel}
                           metrics={layoutPlan.metrics}
                           slide={activeSlide}
@@ -914,7 +1115,7 @@ export default function AgendaSemanalPage() {
                         type="button"
                         onClick={() => {
                           setCustomCaption("");
-                          setDirty(true);
+                          markDirty("immediate");
                         }}
                         className="text-[11px] text-slate-500 hover:text-slate-800 underline"
                       >
@@ -935,7 +1136,7 @@ export default function AgendaSemanalPage() {
                   value={liveCaption}
                   onChange={(e) => {
                     setCustomCaption(e.target.value);
-                    setDirty(true);
+                    markDirty("debounced");
                   }}
                   rows={6}
                   className="w-full p-3 rounded-xl border border-slate-200 text-xs text-slate-700 font-mono leading-relaxed focus:outline-none focus:border-[#3B438D]"
@@ -964,6 +1165,7 @@ export default function AgendaSemanalPage() {
               key={`export-${previewChannel}-${sl.partIndex}-${layoutPlan.slides.length}`}
               unit={currentUnit}
               template={currentTemplate}
+              elements={elements}
               channel={previewChannel}
               metrics={layoutPlan.metrics}
               slide={sl}
@@ -978,6 +1180,7 @@ export default function AgendaSemanalPage() {
           <ScheduleArtCanvas
             unit={batchRenderQueue.unit}
             template={batchRenderQueue.template}
+            elements={elements}
             channel={batchRenderQueue.channel}
             metrics={batchRenderQueue.metrics}
             slide={batchRenderQueue.slide}

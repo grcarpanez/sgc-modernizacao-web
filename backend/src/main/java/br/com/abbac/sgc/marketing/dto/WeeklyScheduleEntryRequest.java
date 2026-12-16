@@ -10,9 +10,8 @@ public record WeeklyScheduleEntryRequest(
         @Max(value = 6, message = "Dia da semana deve ser entre 1 (Segunda) e 6 (Sábado)")
         short dayOfWeek,
         UUID professionalId,
-        @NotBlank(message = "Nome do profissional na arte é obrigatório")
         String professionalDisplayName,
-        @NotBlank(message = "Especialidade na arte é obrigatória")
+        @NotBlank(message = "Especialidade, exame ou serviço na arte é obrigatório")
         String specialtyDisplayName,
         Integer sortOrder
 ) {

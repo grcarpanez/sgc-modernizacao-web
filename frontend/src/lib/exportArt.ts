@@ -18,7 +18,7 @@ export async function renderElementToPngDataUrl(
     pixelRatio,
     width: element.offsetWidth,
     height: element.offsetHeight,
-    backgroundColor: "#FFFFFF",
+    backgroundColor: element.style.backgroundColor || "#FFFFFF",
     style: {
       transform: "none",
       transformOrigin: "top left",

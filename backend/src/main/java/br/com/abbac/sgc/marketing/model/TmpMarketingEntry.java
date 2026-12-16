@@ -22,8 +22,8 @@ public class TmpMarketingEntry {
     @JoinColumn(name = "professional_id")
     private TmpMarketingProfessional professional;
 
-    @Column(name = "professional_display_name", nullable = false, length = 120)
-    private String professionalDisplayName;
+    @Column(name = "professional_display_name", length = 120)
+    private String professionalDisplayName = "";
 
     @Column(name = "specialty_display_name", nullable = false, length = 160)
     private String specialtyDisplayName;
@@ -58,8 +58,8 @@ public class TmpMarketingEntry {
     public void setDayOfWeek(short dayOfWeek) { this.dayOfWeek = dayOfWeek; }
     public TmpMarketingProfessional getProfessional() { return professional; }
     public void setProfessional(TmpMarketingProfessional professional) { this.professional = professional; }
-    public String getProfessionalDisplayName() { return professionalDisplayName; }
-    public void setProfessionalDisplayName(String professionalDisplayName) { this.professionalDisplayName = professionalDisplayName; }
+    public String getProfessionalDisplayName() { return professionalDisplayName != null ? professionalDisplayName : ""; }
+    public void setProfessionalDisplayName(String professionalDisplayName) { this.professionalDisplayName = professionalDisplayName != null ? professionalDisplayName : ""; }
     public String getSpecialtyDisplayName() { return specialtyDisplayName; }
     public void setSpecialtyDisplayName(String specialtyDisplayName) { this.specialtyDisplayName = specialtyDisplayName; }
     public int getSortOrder() { return sortOrder; }

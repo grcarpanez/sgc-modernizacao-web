@@ -33,7 +33,7 @@ public class TmpMarketingWeek {
 
     @Enumerated(EnumType.STRING)
     @Column(name = "feed_aspect", nullable = false, length = 20)
-    private FeedAspect feedAspect = FeedAspect.PORTRAIT_3_4;
+    private FeedAspect feedAspect = FeedAspect.PORTRAIT_4_5;
 
     @Enumerated(EnumType.STRING)
     @Column(name = "split_mode", nullable = false, length = 20)

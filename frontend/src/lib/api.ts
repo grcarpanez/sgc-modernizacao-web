@@ -9,8 +9,37 @@ import type {
   SaveWeeklyScheduleRequest,
   WeeklyScheduleArtData,
 } from "./types";
+import type {
+  ElementCategory,
+  ElementKind,
+  MarketingElement,
+  MarketingElementRequest,
+  UploadedImageInfo,
+} from "./studioTypes";
 
-const API_BASE = (process.env.NEXT_PUBLIC_API_URL || "http://localhost:8080").replace(/\/$/, "");
+// Usa caminho relativo (/api/...) via proxy do Next.js para funcionar tanto em localhost quanto em túneis (Cloudflare Tunnel / celular)
+const API_BASE = (process.env.NEXT_PUBLIC_API_URL || "").replace(/\/$/, "");
+
+/**
+ * Converte URLs antigas salvas como "http://localhost:8080/api/..." para caminho relativo "/api/..."
+ * para que fotos de profissionais e artes PNG abram normalmente também pelo celular via túnel.
+ */
+function normalizeApiAssetUrls<T>(value: T): T {
+  if (typeof value === "string") {
+    return value.replace(/^https?:\/\/(localhost|127\.0\.0\.1):8080(\/api\/)/i, "$2") as unknown as T;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => normalizeApiAssetUrls(item)) as unknown as T;
+  }
+  if (value && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      out[k] = normalizeApiAssetUrls(v);
+    }
+    return out as T;
+  }
+  return value;
+}
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${API_BASE}${path}`, {
@@ -37,7 +66,8 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     return undefined as T;
   }
 
-  return res.json() as Promise<T>;
+  const parsed = (await res.json()) as T;
+  return normalizeApiAssetUrls(parsed);
 }
 
 export const marketingApi = {
@@ -105,6 +135,61 @@ export const marketingApi = {
       method: "PUT",
       body: JSON.stringify(payload),
     }),
+
+  duplicateTemplate: (id: string, newName: string) =>
+    request<MarketingTemplate>(`/api/v1/marketing/templates/${id}/duplicate`, {
+      method: "POST",
+      body: JSON.stringify({ newName }),
+    }),
+
+  // Biblioteca de Elementos
+  listElements: (params?: { category?: ElementCategory; kind?: ElementKind; onlyActive?: boolean }) => {
+    const query = new URLSearchParams();
+    if (params?.category) query.set("category", params.category);
+    if (params?.kind) query.set("kind", params.kind);
+    if (params?.onlyActive) query.set("onlyActive", "true");
+    const suffix = query.toString() ? `?${query.toString()}` : "";
+    return request<MarketingElement[]>(`/api/v1/marketing/elements${suffix}`);
+  },
+
+  createElement: (payload: MarketingElementRequest) =>
+    request<MarketingElement>("/api/v1/marketing/elements", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  updateElement: (id: string, payload: MarketingElementRequest) =>
+    request<MarketingElement>(`/api/v1/marketing/elements/${id}`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+
+  deactivateElement: (id: string) =>
+    request<void>(`/api/v1/marketing/elements/${id}`, {
+      method: "DELETE",
+    }),
+
+  // Upload seguro de imagens PNG / JPG / WEBP
+  uploadImage: async (file: File): Promise<UploadedImageInfo> => {
+    const formData = new FormData();
+    formData.append("file", file);
+    const res = await fetch(`${API_BASE}/api/v1/marketing/uploads`, {
+      method: "POST",
+      body: formData,
+    });
+    if (!res.ok) {
+      let msg = `Falha ao enviar imagem (${res.status})`;
+      try {
+        const data = await res.json();
+        if (data?.error) msg = data.error;
+      } catch {
+        // ignore
+      }
+      throw new Error(msg);
+    }
+    const uploaded = (await res.json()) as UploadedImageInfo;
+    return normalizeApiAssetUrls(uploaded);
+  },
 
   // Agenda Semanal
   getWeeklySchedule: (unitId: string, weekStartDate: string) =>

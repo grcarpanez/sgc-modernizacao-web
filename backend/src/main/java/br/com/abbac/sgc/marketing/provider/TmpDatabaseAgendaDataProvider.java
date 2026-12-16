@@ -97,8 +97,11 @@ public class TmpDatabaseAgendaDataProvider implements AgendaDataProvider {
                             .add(new WeeklyScheduleArtData.ScheduleItemDto(
                                     entry.getId(),
                                     entry.getProfessional() != null ? entry.getProfessional().getId() : null,
+                                    entry.getProfessional() != null ? entry.getProfessional().getItemType() : ServiceItemType.CONSULTA,
                                     entry.getSpecialtyDisplayName(),
                                     entry.getProfessionalDisplayName(),
+                                    entry.getProfessional() != null ? entry.getProfessional().getCrm() : null,
+                                    entry.getProfessional() != null ? entry.getProfessional().getPhotoUrl() : null,
                                     entry.getSortOrder()
                             )));
         }
@@ -124,7 +127,7 @@ public class TmpDatabaseAgendaDataProvider implements AgendaDataProvider {
                 templateDto,
                 monday,
                 week == null || week.isHideEmptyDays(),
-                week != null ? week.getFeedAspect() : FeedAspect.PORTRAIT_3_4,
+                week != null ? week.getFeedAspect() : FeedAspect.PORTRAIT_4_5,
                 week != null ? week.getSplitMode() : SplitMode.AUTO,
                 week != null ? week.getStoryLayoutMode() : StoryLayoutMode.AUTO,
                 week != null ? week.getCaption() : null,
@@ -152,7 +155,12 @@ public class TmpDatabaseAgendaDataProvider implements AgendaDataProvider {
             hasAny = true;
             sb.append("🔹 ").append(day.weekday()).append(" (").append(day.dateLabel()).append(")\n");
             for (WeeklyScheduleArtData.ScheduleItemDto item : day.items()) {
-                sb.append("• ").append(item.specialty()).append(" — ").append(item.professionalName()).append("\n");
+                String profName = item.professionalName() != null ? item.professionalName().trim() : "";
+                if (profName.isEmpty()) {
+                    sb.append("• ").append(item.specialty()).append("\n");
+                } else {
+                    sb.append("• ").append(item.specialty()).append(" — ").append(profName).append("\n");
+                }
             }
             sb.append("\n");
         }

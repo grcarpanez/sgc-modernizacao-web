@@ -2,6 +2,7 @@ package br.com.abbac.sgc.marketing.dto;
 
 import br.com.abbac.sgc.marketing.model.FeedAspect;
 import br.com.abbac.sgc.marketing.model.PublishStatus;
+import br.com.abbac.sgc.marketing.model.ServiceItemType;
 import br.com.abbac.sgc.marketing.model.SplitMode;
 import br.com.abbac.sgc.marketing.model.StoryLayoutMode;
 
@@ -46,8 +47,11 @@ public record WeeklyScheduleArtData(
     public record ScheduleItemDto(
             UUID id,
             UUID professionalId,
+            ServiceItemType itemType,
             String specialty,
             String professionalName,
+            String crm,
+            String photoUrl,
             int sortOrder
     ) {
     }

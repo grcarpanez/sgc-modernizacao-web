@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   ArrowDown,
   ArrowUp,
@@ -40,6 +40,15 @@ export function UnitsManager({ units, templates, onChanged }: UnitsManagerProps)
   const [defaultTemplateId, setDefaultTemplateId] = useState<string>("");
   const [instagramBusinessAccountId, setInstagramBusinessAccountId] = useState("");
   const [active, setActive] = useState(true);
+  const formRef = useRef<HTMLFormElement | null>(null);
+
+  useEffect(() => {
+    if (isCreating || editingId) {
+      requestAnimationFrame(() => {
+        formRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+      });
+    }
+  }, [isCreating, editingId]);
 
   const openCreate = () => {
     setEditingId(null);
@@ -165,8 +174,9 @@ export function UnitsManager({ units, templates, onChanged }: UnitsManagerProps)
 
       {(isCreating || editingId) && (
         <form
+          ref={formRef}
           onSubmit={handleSave}
-          className="bg-white p-6 rounded-2xl border-2 border-[#3B438D]/25 shadow-sm space-y-5"
+          className="scroll-mt-6 bg-white p-6 rounded-2xl border-2 border-[#3B438D]/25 shadow-sm space-y-5"
         >
           <div className="flex items-center justify-between border-b border-slate-100 pb-3">
             <h2 className="text-base font-bold text-slate-900">
@@ -422,26 +432,16 @@ export function UnitsManager({ units, templates, onChanged }: UnitsManagerProps)
             }`}
           >
             <div className="space-y-3">
-              <div className="flex items-start justify-between gap-2">
-                <div>
-                  <div className="flex items-center gap-2">
-                    <h3 className="font-bold text-slate-900 text-base">{unit.name}</h3>
-                    {!unit.active && (
-                      <span className="text-[11px] px-2 py-0.5 rounded-full bg-slate-200 text-slate-600 font-semibold">
-                        Inativa
-                      </span>
-                    )}
-                  </div>
-                  {unit.cnpj && <div className="text-xs text-slate-500 mt-0.5">CNPJ: {unit.cnpj}</div>}
+              <div>
+                <div className="flex items-center gap-2">
+                  <h3 className="font-bold text-slate-900 text-base">{unit.name}</h3>
+                  {!unit.active && (
+                    <span className="text-[11px] px-2 py-0.5 rounded-full bg-slate-200 text-slate-600 font-semibold">
+                      Inativa
+                    </span>
+                  )}
                 </div>
-                <button
-                  type="button"
-                  onClick={() => openEdit(unit)}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                >
-                  <Pencil className="w-3.5 h-3.5" />
-                  Editar
-                </button>
+                {unit.cnpj && <div className="text-xs text-slate-500 mt-0.5">CNPJ: {unit.cnpj}</div>}
               </div>
 
               <div className="flex items-start gap-2 text-xs text-slate-600">
@@ -468,6 +468,17 @@ export function UnitsManager({ units, templates, onChanged }: UnitsManagerProps)
                   </span>
                 ))}
               </div>
+            </div>
+
+            <div className="pt-3 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => openEdit(unit)}
+                className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-slate-50/80 text-xs font-semibold text-slate-700 hover:bg-white hover:border-slate-300 transition"
+              >
+                <Pencil className="w-3.5 h-3.5" />
+                Editar Unidade
+              </button>
             </div>
           </div>
         ))}

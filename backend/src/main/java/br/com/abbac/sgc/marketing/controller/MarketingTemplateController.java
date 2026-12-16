@@ -1,5 +1,6 @@
 package br.com.abbac.sgc.marketing.controller;
 
+import br.com.abbac.sgc.marketing.dto.DuplicateTemplateRequest;
 import br.com.abbac.sgc.marketing.dto.MarketingTemplateDto;
 import br.com.abbac.sgc.marketing.dto.MarketingTemplateRequest;
 import br.com.abbac.sgc.marketing.model.PostType;
@@ -35,5 +36,14 @@ public class MarketingTemplateController {
     @PutMapping("/{id}")
     public MarketingTemplateDto update(@PathVariable UUID id, @Valid @RequestBody MarketingTemplateRequest request) {
         return templateService.update(id, request);
+    }
+
+    @PostMapping("/{id}/duplicate")
+    @ResponseStatus(HttpStatus.CREATED)
+    public MarketingTemplateDto duplicate(
+            @PathVariable UUID id,
+            @Valid @RequestBody DuplicateTemplateRequest request
+    ) {
+        return templateService.duplicate(id, request.newName());
     }
 }

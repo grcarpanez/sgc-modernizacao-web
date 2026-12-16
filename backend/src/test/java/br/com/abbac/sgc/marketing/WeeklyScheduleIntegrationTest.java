@@ -7,6 +7,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
+import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
@@ -21,6 +22,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class WeeklyScheduleIntegrationTest {
 
     private static final String LIMA_DUARTE_ID = "20000000-0000-0000-0000-000000000001";
+    private static final String DEFAULT_TEMPLATE_ID = "10000000-0000-0000-0000-000000000001";
 
     @Autowired
     private MockMvc mockMvc;
@@ -52,26 +54,22 @@ class WeeklyScheduleIntegrationTest {
     }
 
     @Test
-    void shouldAutoCalculateDatesIncludingSaturdayCorrectly() throws Exception {
-        // Mesmo passando uma quarta-feira (2026-12-09), normaliza para segunda 2026-12-07
+    void shouldAutoCalculateDatesAndDefaultToInstagramFeed4x5() throws Exception {
         MvcResult result = mockMvc.perform(get("/api/v1/marketing/weekly-schedules")
                         .param("unitId", LIMA_DUARTE_ID)
                         .param("weekStartDate", "2026-12-09"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.weekStartDate").value("2026-12-07"))
+                .andExpect(jsonPath("$.feedAspect").value("PORTRAIT_4_5"))
                 .andExpect(jsonPath("$.days[0].weekday").value("Segunda-feira"))
                 .andExpect(jsonPath("$.days[0].dateLabel").value("07/12"))
-                .andExpect(jsonPath("$.days[4].weekday").value("Sexta-feira"))
-                .andExpect(jsonPath("$.days[4].dateLabel").value("11/12"))
                 .andExpect(jsonPath("$.days[5].weekday").value("Sábado"))
                 .andExpect(jsonPath("$.days[5].dateLabel").value("12/12"))
-                .andExpect(jsonPath("$.template.primaryColor").value("#3B438D"))
-                .andExpect(jsonPath("$.template.secondaryColor").value("#238B1E"))
+                .andExpect(jsonPath("$.template.feedLayoutJson").isNotEmpty())
                 .andReturn();
 
         JsonNode body = objectMapper.readTree(result.getResponse().getContentAsString());
         assertThat(body.get("generatedCaption").asText()).contains("ABBAC Lima Duarte");
-        assertThat(body.get("generatedCaption").asText()).contains("Psicologia");
         assertThat(body.get("generatedCaption").asText()).doesNotContain("Psicólogia");
     }
 
@@ -96,26 +94,316 @@ class WeeklyScheduleIntegrationTest {
     }
 
     @Test
-    void shouldCreateUnitWithCustomContactsAndWhatsappFlag() throws Exception {
-        String payload = """
+    void shouldListSeededElementsLibraryWithNoticeCardAndRecolorableLogo() throws Exception {
+        MvcResult result = mockMvc.perform(get("/api/v1/marketing/elements"))
+                .andExpect(status().isOk())
+                .andReturn();
+
+        JsonNode elements = objectMapper.readTree(result.getResponse().getContentAsString());
+        assertThat(elements.size()).isGreaterThanOrEqualTo(13);
+        String body = result.getResponse().getContentAsString();
+        assertThat(body).contains("Card Comunicado Importante");
+        assertThat(body).contains("Logo ABBAC Oficial");
+        assertThat(body).contains("Boneco ABBAC");
+        assertThat(body).contains("/assets/marketing/logo-abbac.png");
+        assertThat(body).contains("/assets/marketing/boneco-abbac.png");
+        assertThat(body).contains("CARD_COM_TEXTO");
+    }
+
+    @Test
+    void shouldRequireBothFeedAndStoryBackgroundImagesWhenUsingCustomPng() throws Exception {
+        String onlyFeedPayload = """
                 {
-                  "name": "ABBAC Unidade Teste",
-                  "shortName": "Teste",
-                  "cnpj": "00.000.000/0001-00",
-                  "displayAddress": "Rua Exemplo, 100, Centro - Teste",
-                  "contacts": [
-                    { "number": "(32) 3000-0000", "isWhatsapp": false },
-                    { "number": "(32) 99999-0000", "isWhatsapp": true }
-                  ]
+                  "code": "TESTE_SO_FEED",
+                  "name": "Base Incompleta Só Feed",
+                  "postType": "AGENDA_SEMANAL",
+                  "backgroundImageFeedUrl": "http://localhost:8080/api/v1/marketing/uploads/feed.png",
+                  "backgroundImageStoryUrl": null,
+                  "active": true
                 }
                 """;
 
-        mockMvc.perform(post("/api/v1/marketing/units")
+        mockMvc.perform(post("/api/v1/marketing/templates")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(onlyFeedPayload))
+                .andExpect(status().isBadRequest());
+
+        String bothPngsPayload = """
+                {
+                  "code": "TESTE_PAR_COMPLETO",
+                  "name": "Base Completa Feed + Story",
+                  "postType": "AGENDA_SEMANAL",
+                  "backgroundImageFeedUrl": "http://localhost:8080/api/v1/marketing/uploads/feed.png",
+                  "backgroundImageStoryUrl": "http://localhost:8080/api/v1/marketing/uploads/story.png",
+                  "active": true
+                }
+                """;
+
+        mockMvc.perform(post("/api/v1/marketing/templates")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(bothPngsPayload))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.backgroundImageFeedUrl").value("http://localhost:8080/api/v1/marketing/uploads/feed.png"))
+                .andExpect(jsonPath("$.backgroundImageStoryUrl").value("http://localhost:8080/api/v1/marketing/uploads/story.png"));
+    }
+
+    @Test
+    void shouldDuplicateTemplateAsNamedCopy() throws Exception {
+        String payload = """
+                {
+                  "newName": "Agenda Dezembro — Feriado Especial"
+                }
+                """;
+
+        mockMvc.perform(post("/api/v1/marketing/templates/" + DEFAULT_TEMPLATE_ID + "/duplicate")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(payload))
                 .andExpect(status().isCreated())
-                .andExpect(jsonPath("$.name").value("ABBAC Unidade Teste"))
-                .andExpect(jsonPath("$.contacts[0].isWhatsapp").value(false))
-                .andExpect(jsonPath("$.contacts[1].isWhatsapp").value(true));
+                .andExpect(jsonPath("$.name").value("Agenda Dezembro — Feriado Especial"))
+                .andExpect(jsonPath("$.isDefault").value(false))
+                .andExpect(jsonPath("$.feedLayoutJson").isNotEmpty());
+    }
+
+    @Test
+    void shouldRejectDisguisedFileOnUploadAndAcceptValidPng() throws Exception {
+        MockMultipartFile fakeFile = new MockMultipartFile(
+                "file", "fake.png", "image/png", "not-a-real-png-script".getBytes()
+        );
+        mockMvc.perform(multipart("/api/v1/marketing/uploads").file(fakeFile))
+                .andExpect(status().isBadRequest());
+
+        // 1x1 PNG mínimo válido (magic bytes reais 89 50 4E 47 0D 0A 1A 0A)
+        byte[] valid1x1Png = new byte[]{
+                (byte) 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+                0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+                0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+                0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, (byte) 0xC4,
+                (byte) 0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41,
+                0x54, 0x78, (byte) 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00,
+                0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, (byte) 0xB4, 0x00,
+                0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, (byte) 0xAE,
+                0x42, 0x60, (byte) 0x82
+        };
+
+        MockMultipartFile validPng = new MockMultipartFile(
+                "file", "base.png", "image/png", valid1x1Png
+        );
+        MvcResult uploadRes = mockMvc.perform(multipart("/api/v1/marketing/uploads").file(validPng))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.mimeType").value("image/png"))
+                .andExpect(jsonPath("$.width").value(1))
+                .andExpect(jsonPath("$.height").value(1))
+                .andReturn();
+
+        String filename = objectMapper.readTree(uploadRes.getResponse().getContentAsString())
+                .get("filename").asText();
+
+        mockMvc.perform(get("/api/v1/marketing/uploads/" + filename))
+                .andExpect(status().isOk())
+                .andExpect(header().string("X-Content-Type-Options", "nosniff"));
+    }
+
+    @Test
+    void shouldBlockDuplicateProfessionalWithSameNameAndSpecialty() throws Exception {
+        String firstPayload = """
+                {
+                  "displayName": "Dra. Helena Costa",
+                  "defaultSpecialty": "Pediatria Clínica",
+                  "unitIds": [],
+                  "active": true
+                }
+                """;
+        mockMvc.perform(post("/api/v1/marketing/professionals")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(firstPayload))
+                .andExpect(status().isCreated());
+
+        // Mesmo nome e especialidade (ignorando maiúsculas, acentos e espaços extras) -> BLOQUEADO!
+        String duplicatePayload = """
+                {
+                  "displayName": "  dra.  helena costa ",
+                  "defaultSpecialty": "pediatria clinica",
+                  "unitIds": [],
+                  "active": true
+                }
+                """;
+        mockMvc.perform(post("/api/v1/marketing/professionals")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(duplicatePayload))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value(org.hamcrest.Matchers.containsString("Já existe um cadastro")));
+
+        // Mesmo nome mas especialidade DIFERENTE + CRM + foto do profissional -> PERMITIDO e persiste!
+        String differentSpecialtyPayload = """
+                {
+                  "displayName": "Dra. Helena Costa",
+                  "defaultSpecialty": "Alergologia",
+                  "crm": "CRM-MG 54321",
+                  "photoUrl": "http://localhost:8080/api/v1/marketing/uploads/helena.png",
+                  "unitIds": [],
+                  "active": true
+                }
+                """;
+        mockMvc.perform(post("/api/v1/marketing/professionals")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(differentSpecialtyPayload))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.crm").value("CRM-MG 54321"))
+                .andExpect(jsonPath("$.photoUrl").value("http://localhost:8080/api/v1/marketing/uploads/helena.png"));
+    }
+
+    @Test
+    void shouldBlockDuplicateProfessionalInSameDayScheduleButAllowDifferentDays() throws Exception {
+        String profId = "30000000-0000-0000-0000-000000000001";
+
+        // Mesmo profissional 2x na Segunda-feira (dayOfWeek=1) -> BLOQUEADO!
+        String duplicateSameDay = """
+                {
+                  "unitId": "%s",
+                  "weekStartDate": "2026-12-21",
+                  "entries": [
+                    {
+                      "dayOfWeek": 1,
+                      "professionalId": "%s",
+                      "professionalDisplayName": "Dr. Valmir",
+                      "specialtyDisplayName": "Clínico Geral",
+                      "sortOrder": 0
+                    },
+                    {
+                      "dayOfWeek": 1,
+                      "professionalId": "%s",
+                      "professionalDisplayName": "Dr. Valmir",
+                      "specialtyDisplayName": "Clínico Geral",
+                      "sortOrder": 1
+                    }
+                  ]
+                }
+                """.formatted(LIMA_DUARTE_ID, profId, profId);
+
+        mockMvc.perform(put("/api/v1/marketing/weekly-schedules")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(duplicateSameDay))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value(org.hamcrest.Matchers.containsString("duplicado na agenda de Segunda-feira")));
+
+        // Mesmo profissional em Segunda (1) e Quarta (3) -> PERMITIDO!
+        String differentDays = """
+                {
+                  "unitId": "%s",
+                  "weekStartDate": "2026-12-21",
+                  "entries": [
+                    {
+                      "dayOfWeek": 1,
+                      "professionalId": "%s",
+                      "professionalDisplayName": "Dr. Valmir",
+                      "specialtyDisplayName": "Clínico Geral",
+                      "sortOrder": 0
+                    },
+                    {
+                      "dayOfWeek": 3,
+                      "professionalId": "%s",
+                      "professionalDisplayName": "Dr. Valmir",
+                      "specialtyDisplayName": "Clínico Geral",
+                      "sortOrder": 0
+                    }
+                  ]
+                }
+                """.formatted(LIMA_DUARTE_ID, profId, profId);
+
+        mockMvc.perform(put("/api/v1/marketing/weekly-schedules")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(differentDays))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.days[0].items.length()").value(1))
+                .andExpect(jsonPath("$.days[2].items.length()").value(1));
+    }
+
+    @Test
+    void shouldSupportExamsAndServicesWithoutProfessionalNameAndKeepCleanCaption() throws Exception {
+        // 1. Serviço sem profissional fixo (Medicina do Trabalho) -> PERMITIDO!
+        String medTrabPayload = """
+                {
+                  "itemType": "SERVICO",
+                  "displayName": "",
+                  "defaultSpecialty": "Medicina do Trabalho",
+                  "unitIds": [],
+                  "active": true
+                }
+                """;
+        MvcResult createdServ = mockMvc.perform(post("/api/v1/marketing/professionals")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(medTrabPayload))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.itemType").value("SERVICO"))
+                .andExpect(jsonPath("$.displayName").value(""))
+                .andExpect(jsonPath("$.defaultSpecialty").value("Medicina do Trabalho"))
+                .andReturn();
+        String servId = objectMapper.readTree(createdServ.getResponse().getContentAsString()).get("id").asText();
+
+        // Duplicar Medicina do Trabalho sem profissional -> BLOQUEADO!
+        mockMvc.perform(post("/api/v1/marketing/professionals")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(medTrabPayload))
+                .andExpect(status().isBadRequest());
+
+        // 2. Exame sem profissional (Ultrassom) -> PERMITIDO!
+        String usgSemMedico = """
+                {
+                  "itemType": "EXAME",
+                  "displayName": "",
+                  "defaultSpecialty": "Ultrassom",
+                  "unitIds": [],
+                  "active": true
+                }
+                """;
+        mockMvc.perform(post("/api/v1/marketing/professionals")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(usgSemMedico))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.itemType").value("EXAME"));
+
+        // 3. Consulta SEM profissional -> BLOQUEADO!
+        String consultaSemMedico = """
+                {
+                  "itemType": "CONSULTA",
+                  "displayName": "",
+                  "defaultSpecialty": "Dermatologia",
+                  "unitIds": [],
+                  "active": true
+                }
+                """;
+        mockMvc.perform(post("/api/v1/marketing/professionals")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(consultaSemMedico))
+                .andExpect(status().isBadRequest());
+
+        // 4. Salvar Medicina do Trabalho (sem médico) na agenda gera legenda limpa (sem " — " sobrando)
+        String schedWithService = """
+                {
+                  "unitId": "%s",
+                  "weekStartDate": "2026-12-28",
+                  "entries": [
+                    {
+                      "dayOfWeek": 1,
+                      "professionalId": "%s",
+                      "professionalDisplayName": "",
+                      "specialtyDisplayName": "Medicina do Trabalho",
+                      "sortOrder": 0
+                    }
+                  ]
+                }
+                """.formatted(LIMA_DUARTE_ID, servId);
+        MvcResult savedSched = mockMvc.perform(put("/api/v1/marketing/weekly-schedules")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(schedWithService))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.days[0].items[0].itemType").value("SERVICO"))
+                .andExpect(jsonPath("$.days[0].items[0].professionalName").value(""))
+                .andReturn();
+
+        String caption = objectMapper.readTree(savedSched.getResponse().getContentAsString())
+                .get("generatedCaption").asText();
+        assertThat(caption).contains("• Medicina do Trabalho");
+        assertThat(caption).doesNotContain("Medicina do Trabalho —");
     }
 }

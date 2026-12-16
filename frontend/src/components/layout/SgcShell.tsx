@@ -10,14 +10,17 @@ import {
   HeartHandshake,
   Layers,
   Megaphone,
+  Shapes,
   Sparkles,
   Users,
 } from "lucide-react";
 
+export type SgcTab = "agenda" | "unidades" | "profissionais" | "bases" | "elementos";
+
 interface SgcShellProps {
   children: React.ReactNode;
-  activeTab: "agenda" | "unidades" | "profissionais" | "bases";
-  onSelectTab: (tab: "agenda" | "unidades" | "profissionais" | "bases") => void;
+  activeTab: SgcTab;
+  onSelectTab: (tab: SgcTab) => void;
 }
 
 export function SgcShell({ children, activeTab, onSelectTab }: SgcShellProps) {
@@ -78,7 +81,7 @@ export function SgcShell({ children, activeTab, onSelectTab }: SgcShellProps) {
                 }`}
               >
                 <Users className="w-4 h-4 shrink-0" />
-                Profissionais (Temp)
+                Profissionais & Serviços
               </button>
               <button
                 type="button"
@@ -90,7 +93,19 @@ export function SgcShell({ children, activeTab, onSelectTab }: SgcShellProps) {
                 }`}
               >
                 <Layers className="w-4 h-4 shrink-0" />
-                Bases de Posts
+                Bases de Posts (Estúdio)
+              </button>
+              <button
+                type="button"
+                onClick={() => onSelectTab("elementos")}
+                className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-sm font-medium transition ${
+                  activeTab === "elementos"
+                    ? "bg-white text-[#1e2554] shadow-sm"
+                    : "text-indigo-100 hover:bg-white/10"
+                }`}
+              >
+                <Shapes className="w-4 h-4 shrink-0" />
+                Biblioteca de Elementos
               </button>
             </div>
           </div>
@@ -145,7 +160,8 @@ export function SgcShell({ children, activeTab, onSelectTab }: SgcShellProps) {
                 ["agenda", "Agenda"],
                 ["unidades", "Unidades"],
                 ["profissionais", "Médicos"],
-                ["bases", "Bases"],
+                ["bases", "Estúdio"],
+                ["elementos", "Elementos"],
               ] as const
             ).map(([key, label]) => (
               <button
