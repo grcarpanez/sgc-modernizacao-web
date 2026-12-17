@@ -5,6 +5,8 @@ import br.com.abbac.sgc.marketing.dto.MarketingTemplateRequest;
 import br.com.abbac.sgc.marketing.model.PostType;
 import br.com.abbac.sgc.marketing.model.TmpMarketingTemplate;
 import br.com.abbac.sgc.marketing.repository.TmpMarketingTemplateRepository;
+import br.com.abbac.sgc.marketing.repository.TmpMarketingUnitRepository;
+import br.com.abbac.sgc.marketing.repository.TmpMarketingWeekRepository;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -17,16 +19,24 @@ import java.util.UUID;
 public class MarketingTemplateService {
 
     private final TmpMarketingTemplateRepository templateRepository;
+    private final TmpMarketingUnitRepository unitRepository;
+    private final TmpMarketingWeekRepository weekRepository;
 
-    public MarketingTemplateService(TmpMarketingTemplateRepository templateRepository) {
+    public MarketingTemplateService(
+            TmpMarketingTemplateRepository templateRepository,
+            TmpMarketingUnitRepository unitRepository,
+            TmpMarketingWeekRepository weekRepository
+    ) {
         this.templateRepository = templateRepository;
+        this.unitRepository = unitRepository;
+        this.weekRepository = weekRepository;
     }
 
     @Transactional(readOnly = true)
     public List<MarketingTemplateDto> listAll(PostType postType) {
         List<TmpMarketingTemplate> list = (postType != null)
                 ? templateRepository.findByPostTypeAndActiveTrueOrderByIsDefaultDescNameAsc(postType)
-                : templateRepository.findAll();
+                : templateRepository.findAllByOrderByPostTypeAscIsDefaultDescNameAsc();
         return list.stream().map(this::toDto).toList();
     }
 
@@ -36,7 +46,14 @@ public class MarketingTemplateService {
             return templateRepository.findById(templateId)
                     .orElseThrow(() -> new NoSuchElementException("Modelo de arte não encontrado."));
         }
-        return templateRepository.findFirstByIsDefaultTrueAndActiveTrue()
+        return getDefaultForPostType(PostType.AGENDA_SEMANAL);
+    }
+
+    @Transactional(readOnly = true)
+    public TmpMarketingTemplate getDefaultForPostType(PostType postType) {
+        return templateRepository.findFirstByPostTypeAndIsDefaultTrueAndActiveTrue(postType)
+                .or(() -> templateRepository.findFirstByPostTypeAndActiveTrueOrderByNameAsc(postType))
+                .or(templateRepository::findFirstByIsDefaultTrueAndActiveTrue)
                 .orElseGet(() -> templateRepository.findAll().stream()
                         .findFirst()
                         .orElseThrow(() -> new NoSuchElementException("Nenhum modelo de arte cadastrado.")));
@@ -48,6 +65,9 @@ public class MarketingTemplateService {
         templateRepository.findByCode(code).ifPresent(existing -> {
             throw new IllegalArgumentException("Já existe uma base cadastrada com o código: " + code);
         });
+        if (request.isDefault()) {
+            templateRepository.clearDefaultByPostType(request.postType());
+        }
         TmpMarketingTemplate entity = new TmpMarketingTemplate();
         applyRequest(entity, request, code);
         return toDto(templateRepository.save(entity));
@@ -55,11 +75,49 @@ public class MarketingTemplateService {
 
     @Transactional
     public MarketingTemplateDto update(UUID id, MarketingTemplateRequest request) {
+        if (!templateRepository.existsById(id)) {
+            throw new NoSuchElementException("Modelo de arte não encontrado.");
+        }
+        if (request.isDefault()) {
+            templateRepository.clearDefaultByPostType(request.postType());
+        }
         TmpMarketingTemplate entity = templateRepository.findById(id)
                 .orElseThrow(() -> new NoSuchElementException("Modelo de arte não encontrado."));
         String code = normalizeCode(request.code());
         applyRequest(entity, request, code);
         return toDto(templateRepository.save(entity));
+    }
+
+    @Transactional
+    public MarketingTemplateDto setAsDefault(UUID id) {
+        TmpMarketingTemplate existing = templateRepository.findById(id)
+                .orElseThrow(() -> new NoSuchElementException("Base de arte não encontrada."));
+        if (!existing.isActive()) {
+            throw new IllegalArgumentException("Ative esta base antes de marcá-la como padrão.");
+        }
+        if (existing.isDefault()) {
+            return toDto(existing);
+        }
+        PostType postType = existing.getPostType();
+        templateRepository.clearDefaultByPostType(postType);
+        TmpMarketingTemplate managed = templateRepository.findById(id)
+                .orElseThrow(() -> new NoSuchElementException("Base de arte não encontrada."));
+        managed.setDefault(true);
+        return toDto(templateRepository.save(managed));
+    }
+
+    @Transactional
+    public void delete(UUID id) {
+        TmpMarketingTemplate entity = templateRepository.findById(id)
+                .orElseThrow(() -> new NoSuchElementException("Base de arte não encontrada."));
+        if (entity.isDefault()) {
+            throw new IllegalArgumentException(
+                    "A base padrão não pode ser excluída. Defina outra base deste tipo como padrão antes de excluí-la."
+            );
+        }
+        unitRepository.clearDefaultTemplate(id);
+        weekRepository.clearTemplate(id);
+        templateRepository.deleteById(id);
     }
 
     @Transactional

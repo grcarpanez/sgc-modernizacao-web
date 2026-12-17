@@ -142,6 +142,16 @@ export const marketingApi = {
       body: JSON.stringify({ newName }),
     }),
 
+  setDefaultTemplate: (id: string) =>
+    request<MarketingTemplate>(`/api/v1/marketing/templates/${id}/set-default`, {
+      method: "POST",
+    }),
+
+  deleteTemplate: (id: string) =>
+    request<void>(`/api/v1/marketing/templates/${id}`, {
+      method: "DELETE",
+    }),
+
   // Biblioteca de Elementos
   listElements: (params?: { category?: ElementCategory; kind?: ElementKind; onlyActive?: boolean }) => {
     const query = new URLSearchParams();

@@ -406,4 +406,89 @@ class WeeklyScheduleIntegrationTest {
         assertThat(caption).contains("• Medicina do Trabalho");
         assertThat(caption).doesNotContain("Medicina do Trabalho —");
     }
+
+    @Test
+    void shouldAllowOneDefaultPerPostTypeAndSafelyDeleteNonDefaultTemplate() throws Exception {
+        String avisoTemplateId = "10000000-0000-0000-0000-000000000002";
+
+        // 1. Marcar o Aviso como padrão do tipo AVISO não altera o padrão de AGENDA_SEMANAL
+        mockMvc.perform(post("/api/v1/marketing/templates/" + avisoTemplateId + "/set-default"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.id").value(avisoTemplateId))
+                .andExpect(jsonPath("$.postType").value("AVISO"))
+                .andExpect(jsonPath("$.isDefault").value(true));
+
+        // 2. Criar uma base de teste de AGENDA_SEMANAL
+        String tempPayload = """
+                {
+                  "code": "TESTE_EXCLUSAO_PADRAO",
+                  "name": "Base Teste Exclusão",
+                  "postType": "AGENDA_SEMANAL",
+                  "isDefault": false,
+                  "active": true
+                }
+                """;
+        MvcResult createdRes = mockMvc.perform(post("/api/v1/marketing/templates")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(tempPayload))
+                .andExpect(status().isCreated())
+                .andReturn();
+        String tempId = objectMapper.readTree(createdRes.getResponse().getContentAsString()).get("id").asText();
+
+        // 3. Promover a base de teste a padrão de AGENDA_SEMANAL substitui a anterior do mesmo tipo, mas mantém AVISO padrão!
+        mockMvc.perform(post("/api/v1/marketing/templates/" + tempId + "/set-default"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.isDefault").value(true));
+
+        MvcResult listAfterPromote = mockMvc.perform(get("/api/v1/marketing/templates"))
+                .andExpect(status().isOk())
+                .andReturn();
+        JsonNode allTemplates = objectMapper.readTree(listAfterPromote.getResponse().getContentAsString());
+        boolean originalStillDefault = false;
+        boolean tempIsDefault = false;
+        boolean avisoStillDefault = false;
+        for (JsonNode t : allTemplates) {
+            String id = t.get("id").asText();
+            if (DEFAULT_TEMPLATE_ID.equals(id)) originalStillDefault = t.get("isDefault").asBoolean();
+            if (tempId.equals(id)) tempIsDefault = t.get("isDefault").asBoolean();
+            if (avisoTemplateId.equals(id)) avisoStillDefault = t.get("isDefault").asBoolean();
+        }
+        assertThat(originalStillDefault).isFalse();
+        assertThat(tempIsDefault).isTrue();
+        assertThat(avisoStillDefault).isTrue();
+
+        // 4. Tentar excluir a base que está marcada como padrão -> BLOQUEADO (400)!
+        mockMvc.perform(delete("/api/v1/marketing/templates/" + tempId))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value(org.hamcrest.Matchers.containsString("base padrão não pode ser excluída")));
+
+        // 5. Vincular a base temporária a uma semana salva, devolver o padrão para a base original e excluir a temporária!
+        String saveWeekWithTemp = """
+                {
+                  "unitId": "%s",
+                  "weekStartDate": "2027-01-04",
+                  "templateId": "%s",
+                  "entries": []
+                }
+                """.formatted(LIMA_DUARTE_ID, tempId);
+        mockMvc.perform(put("/api/v1/marketing/weekly-schedules")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(saveWeekWithTemp))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.template.id").value(tempId));
+
+        mockMvc.perform(post("/api/v1/marketing/templates/" + DEFAULT_TEMPLATE_ID + "/set-default"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.isDefault").value(true));
+
+        mockMvc.perform(delete("/api/v1/marketing/templates/" + tempId))
+                .andExpect(status().isNoContent());
+
+        // 6. A semana salva continua intacta e cai automaticamente na base padrão de AGENDA_SEMANAL (não no Aviso!)
+        mockMvc.perform(get("/api/v1/marketing/weekly-schedules")
+                        .param("unitId", LIMA_DUARTE_ID)
+                        .param("weekStartDate", "2027-01-04"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.template.id").value(DEFAULT_TEMPLATE_ID));
+    }
 }

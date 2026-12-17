@@ -258,6 +258,8 @@ export default function AgendaSemanalPage() {
   const currentTemplate = useMemo(
     () =>
       templates.find((t) => t.id === selectedTemplateId) ??
+      templates.find((t) => t.postType === "AGENDA_SEMANAL" && t.isDefault && t.active) ??
+      templates.find((t) => t.postType === "AGENDA_SEMANAL" && t.active) ??
       templates.find((t) => t.isDefault) ??
       templates[0] ??
       null,
@@ -481,7 +483,7 @@ export default function AgendaSemanalPage() {
         const saved = await marketingApi.saveWeeklySchedule({
           unitId: selectedUnitId,
           weekStartDate,
-          templateId: selectedTemplateId || null,
+          templateId: currentTemplate?.id ?? null,
           hideEmptyDays,
           feedAspect,
           splitMode,
@@ -520,7 +522,7 @@ export default function AgendaSemanalPage() {
     [
       selectedUnitId,
       weekStartDate,
-      selectedTemplateId,
+      currentTemplate,
       hideEmptyDays,
       feedAspect,
       splitMode,
@@ -831,7 +833,7 @@ export default function AgendaSemanalPage() {
                 onChangeWeekStartDate={setWeekStartDate}
                 savedWeeks={savedWeeks}
                 templates={templates}
-                selectedTemplateId={selectedTemplateId}
+                selectedTemplateId={currentTemplate?.id ?? selectedTemplateId}
                 onSelectTemplate={(id) => {
                   setSelectedTemplateId(id);
                   markDirty("immediate");

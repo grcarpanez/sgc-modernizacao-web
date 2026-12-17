@@ -422,9 +422,11 @@ export function ScheduleEditorPanel({
             >
               {templates
                 .filter((t) => t.active && t.postType === "AGENDA_SEMANAL")
+                .sort((a, b) => Number(b.isDefault) - Number(a.isDefault) || a.name.localeCompare(b.name))
                 .map((t) => (
                   <option key={t.id} value={t.id}>
                     {t.name}
+                    {t.isDefault ? " (Padrão)" : ""}
                   </option>
                 ))}
             </select>

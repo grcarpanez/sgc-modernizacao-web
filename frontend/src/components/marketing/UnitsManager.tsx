@@ -50,6 +50,16 @@ export function UnitsManager({ units, templates, onChanged }: UnitsManagerProps)
     }
   }, [isCreating, editingId]);
 
+  const agendaTemplates = templates
+    .filter((t) => t.active && t.postType === "AGENDA_SEMANAL")
+    .sort((a, b) => Number(b.isDefault) - Number(a.isDefault) || a.name.localeCompare(b.name));
+  const defaultAgendaTemplateId =
+    agendaTemplates.find((t) => t.isDefault)?.id ??
+    agendaTemplates[0]?.id ??
+    templates.find((t) => t.isDefault)?.id ??
+    templates[0]?.id ??
+    "";
+
   const openCreate = () => {
     setEditingId(null);
     setIsCreating(true);
@@ -63,7 +73,7 @@ export function UnitsManager({ units, templates, onChanged }: UnitsManagerProps)
       { number: "", isWhatsapp: false },
       { number: "", isWhatsapp: true },
     ]);
-    setDefaultTemplateId(templates.find((t) => t.isDefault)?.id ?? templates[0]?.id ?? "");
+    setDefaultTemplateId(defaultAgendaTemplateId);
     setInstagramBusinessAccountId("");
     setActive(true);
   };
@@ -80,7 +90,9 @@ export function UnitsManager({ units, templates, onChanged }: UnitsManagerProps)
     setContacts(
       unit.contacts.length > 0 ? unit.contacts.map((c) => ({ ...c })) : [{ ...EMPTY_CONTACT }]
     );
-    setDefaultTemplateId(unit.defaultTemplateId ?? templates[0]?.id ?? "");
+    const hasUnitTemplate =
+      Boolean(unit.defaultTemplateId) && templates.some((t) => t.id === unit.defaultTemplateId);
+    setDefaultTemplateId(hasUnitTemplate ? (unit.defaultTemplateId as string) : defaultAgendaTemplateId);
     setInstagramBusinessAccountId(unit.instagramBusinessAccountId ?? "");
     setActive(unit.active);
   };
@@ -370,9 +382,10 @@ export function UnitsManager({ units, templates, onChanged }: UnitsManagerProps)
                 onChange={(e) => setDefaultTemplateId(e.target.value)}
                 className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm bg-white"
               >
-                {templates.map((t) => (
+                {(agendaTemplates.length > 0 ? agendaTemplates : templates).map((t) => (
                   <option key={t.id} value={t.id}>
                     {t.name}
+                    {t.isDefault ? " (Padrão)" : ""}
                   </option>
                 ))}
               </select>

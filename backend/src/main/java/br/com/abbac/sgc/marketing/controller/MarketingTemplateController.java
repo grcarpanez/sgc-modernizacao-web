@@ -46,4 +46,15 @@ public class MarketingTemplateController {
     ) {
         return templateService.duplicate(id, request.newName());
     }
+
+    @PostMapping("/{id}/set-default")
+    public MarketingTemplateDto setAsDefault(@PathVariable UUID id) {
+        return templateService.setAsDefault(id);
+    }
+
+    @DeleteMapping("/{id}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void delete(@PathVariable UUID id) {
+        templateService.delete(id);
+    }
 }
