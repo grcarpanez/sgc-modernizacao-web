@@ -115,6 +115,8 @@ export interface StudioZone {
   width: number;
   height: number;
   rotation?: number;
+  /** Ordem unificada de camada (maior valor = mais à frente na arte) */
+  zOrder?: number;
   contactFields?: ContactFieldsConfig;
   textStyle?: ZoneTextStyle;
   photoStyle?: ZonePhotoStyle;
@@ -128,6 +130,8 @@ export interface PlacedElement {
   width: number;
   height: number;
   rotation: number;
+  /** Ordem unificada de camada (maior valor = mais à frente na arte) */
+  zOrder?: number;
   colorOverride?: string | null;
   monochromeTint?: boolean;
   textValues?: Record<string, string>;
@@ -136,6 +140,14 @@ export interface PlacedElement {
 export interface StudioLayoutData {
   zones: StudioZone[];
   placedElements: PlacedElement[];
+}
+
+export type LayerMoveDirection = "up" | "down" | "front" | "back";
+
+export interface StudioLayerRef {
+  kind: "zone" | "element";
+  id: string;
+  zOrder: number;
 }
 
 export interface UploadedImageInfo {
@@ -232,6 +244,141 @@ export function parseStudioLayout(json: string | null | undefined): StudioLayout
   } catch {
     return { zones: [], placedElements: [] };
   }
+}
+
+/**
+ * Retorna todos os itens da arte (Peças da Biblioteca + Áreas Demarcadas) em uma pilha
+ * unificada ordenada do FUNDO (índice 0, atrás) para o TOPO (último índice, na frente).
+ *
+ * Mantém 100% de compatibilidade com bases antigas sem `zOrder` gravado:
+ * nelas, peças aparecem na ordem salva abaixo das áreas demarcadas.
+ */
+export function getOrderedStudioLayers(layout: StudioLayoutData): StudioLayerRef[] {
+  const placedCount = layout.placedElements.length;
+  type SortableEntry = {
+    kind: "zone" | "element";
+    id: string;
+    sortKey: number;
+    tieBreak: number;
+  };
+
+  const entries: SortableEntry[] = [];
+
+  layout.placedElements.forEach((pel, idx) => {
+    const hasExplicit = typeof pel.zOrder === "number" && Number.isFinite(pel.zOrder);
+    entries.push({
+      kind: "element",
+      id: pel.id,
+      sortKey: hasExplicit ? (pel.zOrder as number) : idx + 1,
+      tieBreak: idx,
+    });
+  });
+
+  layout.zones.forEach((zone, idx) => {
+    const hasExplicit = typeof zone.zOrder === "number" && Number.isFinite(zone.zOrder);
+    entries.push({
+      kind: "zone",
+      id: zone.id,
+      sortKey: hasExplicit ? (zone.zOrder as number) : placedCount + idx + 1,
+      tieBreak: placedCount + idx,
+    });
+  });
+
+  entries.sort((a, b) => a.sortKey - b.sortKey || a.tieBreak - b.tieBreak);
+
+  return entries.map((entry, idx) => ({
+    kind: entry.kind,
+    id: entry.id,
+    zOrder: idx + 1,
+  }));
+}
+
+function applyLayerOrderToLayout(
+  layout: StudioLayoutData,
+  ordered: Array<{ kind: "zone" | "element"; id: string }>
+): StudioLayoutData {
+  const orderMap = new Map<string, number>();
+  ordered.forEach((item, idx) => {
+    orderMap.set(`${item.kind}:${item.id}`, idx + 1);
+  });
+
+  return {
+    zones: layout.zones.map((z) => ({
+      ...z,
+      zOrder: orderMap.get(`zone:${z.id}`) ?? z.zOrder,
+    })),
+    placedElements: layout.placedElements.map((pel) => ({
+      ...pel,
+      zOrder: orderMap.get(`element:${pel.id}`) ?? pel.zOrder,
+    })),
+  };
+}
+
+/**
+ * Move uma Peça ou Área 1 nível para cima/baixo ou direto para a frente/fundo da pilha.
+ */
+export function reorderStudioLayer(
+  layout: StudioLayoutData,
+  target: { kind: "zone" | "element"; id: string },
+  dir: LayerMoveDirection
+): StudioLayoutData {
+  const ordered = getOrderedStudioLayers(layout);
+  const idx = ordered.findIndex((item) => item.kind === target.kind && item.id === target.id);
+  if (idx === -1) return layout;
+
+  const next = [...ordered];
+  if (dir === "up") {
+    if (idx >= next.length - 1) return layout;
+    [next[idx], next[idx + 1]] = [next[idx + 1], next[idx]];
+  } else if (dir === "down") {
+    if (idx <= 0) return layout;
+    [next[idx - 1], next[idx]] = [next[idx], next[idx - 1]];
+  } else if (dir === "front") {
+    if (idx >= next.length - 1) return layout;
+    const [item] = next.splice(idx, 1);
+    next.push(item);
+  } else if (dir === "back") {
+    if (idx <= 0) return layout;
+    const [item] = next.splice(idx, 1);
+    next.unshift(item);
+  }
+
+  return applyLayerOrderToLayout(layout, next);
+}
+
+/**
+ * Adiciona uma nova Área no topo (na frente de todos os itens existentes),
+ * preservando a ordem relativa das camadas anteriores.
+ */
+export function appendZoneOnTop(layout: StudioLayoutData, newZone: StudioZone): StudioLayoutData {
+  const existingOrdered = getOrderedStudioLayers(layout);
+  const withNew: StudioLayoutData = {
+    ...layout,
+    zones: [...layout.zones, newZone],
+  };
+  return applyLayerOrderToLayout(withNew, [
+    ...existingOrdered,
+    { kind: "zone", id: newZone.id },
+  ]);
+}
+
+/**
+ * Adiciona uma nova Peça no topo (na frente de todos os itens existentes),
+ * preservando a ordem relativa das camadas anteriores.
+ */
+export function appendElementOnTop(
+  layout: StudioLayoutData,
+  newElement: PlacedElement
+): StudioLayoutData {
+  const existingOrdered = getOrderedStudioLayers(layout);
+  const withNew: StudioLayoutData = {
+    ...layout,
+    placedElements: [...layout.placedElements, newElement],
+  };
+  return applyLayerOrderToLayout(withNew, [
+    ...existingOrdered,
+    { kind: "element", id: newElement.id },
+  ]);
 }
 
 export function parseElementTextSlots(json: string | null | undefined): ElementTextSlot[] {

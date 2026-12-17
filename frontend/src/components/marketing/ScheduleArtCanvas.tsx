@@ -9,6 +9,7 @@ import type {
   ScheduleItem,
 } from "@/lib/types";
 import {
+  getOrderedStudioLayers,
   parseStudioLayout,
   type MarketingElement,
   type PlacedElement,
@@ -79,6 +80,15 @@ export function ScheduleArtCanvas({
   );
 
   const elementMap = useMemo(() => new Map(elements.map((e) => [e.id, e])), [elements]);
+  const orderedLayers = useMemo(() => getOrderedStudioLayers(studioLayout), [studioLayout]);
+  const zoneMap = useMemo(
+    () => new Map(studioLayout.zones.map((z) => [z.id, z])),
+    [studioLayout.zones]
+  );
+  const placedElementMap = useMemo(
+    () => new Map(studioLayout.placedElements.map((e) => [e.id, e])),
+    [studioLayout.placedElements]
+  );
 
   const isStudioCustomMode =
     Boolean(bgImage && bgImage.trim()) || template.postType !== "AGENDA_SEMANAL";
@@ -342,36 +352,35 @@ export function ScheduleArtCanvas({
     </div>
   );
 
-  const renderPlacedElements = (placedList: PlacedElement[], zIndexBase: number) =>
-    placedList.map((pel, idx) => {
-      const def = elementMap.get(pel.elementId);
-      if (!def) return null;
-      return (
-        <div
-          key={pel.id}
-          style={{
-            position: "absolute",
-            left: `${pel.x}px`,
-            top: `${pel.y}px`,
-            width: `${pel.width}px`,
-            height: `${pel.height}px`,
-            transform: pel.rotation ? `rotate(${pel.rotation}deg)` : undefined,
-            zIndex: zIndexBase + idx,
-            pointerEvents: "none",
-          }}
-        >
-          <ElementVisual
-            element={def}
-            width={pel.width}
-            height={pel.height}
-            colorOverride={pel.colorOverride}
-            monochromeTint={pel.monochromeTint}
-            textValues={pel.textValues}
-            showSlotOutlines={false}
-          />
-        </div>
-      );
-    });
+  const renderSinglePlacedElement = (pel: PlacedElement, zIndex: number) => {
+    const def = elementMap.get(pel.elementId);
+    if (!def) return null;
+    return (
+      <div
+        key={`el-${pel.id}`}
+        style={{
+          position: "absolute",
+          left: `${pel.x}px`,
+          top: `${pel.y}px`,
+          width: `${pel.width}px`,
+          height: `${pel.height}px`,
+          transform: pel.rotation ? `rotate(${pel.rotation}deg)` : undefined,
+          zIndex,
+          pointerEvents: "none",
+        }}
+      >
+        <ElementVisual
+          element={def}
+          width={pel.width}
+          height={pel.height}
+          colorOverride={pel.colorOverride}
+          monochromeTint={pel.monochromeTint}
+          textValues={pel.textValues}
+          showSlotOutlines={false}
+        />
+      </div>
+    );
+  };
 
   const renderTextZone = (zone: StudioZone, zIndex: number) => {
     const ts = zone.textStyle;
@@ -518,7 +527,7 @@ export function ScheduleArtCanvas({
             height: "150px",
             background: "rgba(59, 67, 141, 0.09)",
             borderBottom: "2px dashed rgba(59, 67, 141, 0.55)",
-            zIndex: 60,
+            zIndex: 1000,
             display: "flex",
             alignItems: "center",
             justifyContent: "center",
@@ -539,7 +548,7 @@ export function ScheduleArtCanvas({
             height: "140px",
             background: "rgba(59, 67, 141, 0.09)",
             borderTop: "2px dashed rgba(59, 67, 141, 0.55)",
-            zIndex: 60,
+            zIndex: 1000,
             display: "flex",
             alignItems: "center",
             justifyContent: "center",
@@ -590,16 +599,23 @@ export function ScheduleArtCanvas({
           />
         )}
 
-        {/* Elementos da Biblioteca posicionados na Área de Trabalho */}
-        {renderPlacedElements(studioLayout.placedElements, 5)}
+        {/* Camadas unificadas da Base (Peças + Áreas na ordem exata definida no Estúdio!) */}
+        {orderedLayers.map((layer, idx) => {
+          const z = 5 + idx;
 
-        {/* Zonas Semânticas Demarcadas */}
-        {studioLayout.zones.map((zone, idx) => {
-          const z = 25 + idx;
+          if (layer.kind === "element") {
+            const pel = placedElementMap.get(layer.id);
+            if (!pel) return null;
+            return renderSinglePlacedElement(pel, z);
+          }
+
+          const zone = zoneMap.get(layer.id);
+          if (!zone) return null;
+
           if (zone.type === "CONTEUDO_AGENDA") {
             return (
               <section
-                key={zone.id}
+                key={`zone-${zone.id}`}
                 ref={agendaBoxRef}
                 data-role="div-agenda"
                 style={{
@@ -903,11 +919,16 @@ export function ScheduleArtCanvas({
         />
       </footer>
 
-      {/* Elementos extras da Biblioteca (ex.: Logo ABBAC, Boneco, Cruzes extras) + Caixas de Texto colocados sobre a base padrão */}
-      {renderPlacedElements(studioLayout.placedElements, 15)}
-      {studioLayout.zones
-        .filter((z) => z.type === "CAMPO_TEXTO")
-        .map((z, idx) => renderTextZone(z, 35 + idx))}
+      {/* Elementos extras da Biblioteca + Caixas de Texto colocados sobre a base padrão (na ordem de camadas do Estúdio!) */}
+      {orderedLayers.map((layer, idx) => {
+        const z = 15 + idx;
+        if (layer.kind === "element") {
+          const pel = placedElementMap.get(layer.id);
+          return pel ? renderSinglePlacedElement(pel, z) : null;
+        }
+        const zone = zoneMap.get(layer.id);
+        return zone && zone.type === "CAMPO_TEXTO" ? renderTextZone(zone, z) : null;
+      })}
     </div>
   );
 }

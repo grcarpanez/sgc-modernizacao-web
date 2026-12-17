@@ -10,6 +10,7 @@ import type {
 } from "@/lib/types";
 import {
   formatEventDatePt,
+  getOrderedStudioLayers,
   parseStudioLayout,
   type MarketingElement,
   type StudioZone,
@@ -89,6 +90,15 @@ export function UniversalPostCanvas({
   );
 
   const elementMap = useMemo(() => new Map(elements.map((e) => [e.id, e])), [elements]);
+  const orderedLayers = useMemo(() => getOrderedStudioLayers(studioLayout), [studioLayout]);
+  const zoneMap = useMemo(
+    () => new Map(studioLayout.zones.map((z) => [z.id, z])),
+    [studioLayout.zones]
+  );
+  const placedElementMap = useMemo(
+    () => new Map(studioLayout.placedElements.map((e) => [e.id, e])),
+    [studioLayout.placedElements]
+  );
 
   const linkedProf = useMemo(
     () => (card.professionalId ? professionals.find((p) => p.id === card.professionalId) ?? null : null),
@@ -298,51 +308,55 @@ export function UniversalPostCanvas({
         />
       )}
 
-      {/* Elementos da Biblioteca posicionados na Base (com suporte a edição dos textos de CARD_COM_TEXTO!) */}
-      {studioLayout.placedElements.map((pel, idx) => {
-        const def = elementMap.get(pel.elementId);
-        if (!def) return null;
-        const mergedTextValues: Record<string, string> = { ...(pel.textValues || {}) };
-        for (const [k, v] of Object.entries(card.textOverrides)) {
-          if (k.startsWith("slot:")) {
-            mergedTextValues[k.slice(5)] = v;
-          }
-        }
-        return (
-          <div
-            key={pel.id}
-            style={{
-              position: "absolute",
-              left: `${pel.x}px`,
-              top: `${pel.y}px`,
-              width: `${pel.width}px`,
-              height: `${pel.height}px`,
-              transform: pel.rotation ? `rotate(${pel.rotation}deg)` : undefined,
-              zIndex: 5 + idx,
-              pointerEvents: "none",
-            }}
-          >
-            <ElementVisual
-              element={def}
-              width={pel.width}
-              height={pel.height}
-              colorOverride={pel.colorOverride}
-              monochromeTint={pel.monochromeTint}
-              textValues={mergedTextValues}
-              showSlotOutlines={false}
-            />
-          </div>
-        );
-      })}
+      {/* Camadas unificadas da Base (Peças + Áreas na ordem exata definida no Estúdio!) */}
+      {orderedLayers.map((layer, idx) => {
+        const z = 5 + idx;
 
-      {/* Zonas Semânticas Demarcadas */}
-      {studioLayout.zones.map((zone, idx) => {
-        const z = 25 + idx;
+        if (layer.kind === "element") {
+          const pel = placedElementMap.get(layer.id);
+          if (!pel) return null;
+          const def = elementMap.get(pel.elementId);
+          if (!def) return null;
+          const mergedTextValues: Record<string, string> = { ...(pel.textValues || {}) };
+          for (const [k, v] of Object.entries(card.textOverrides)) {
+            if (k.startsWith("slot:")) {
+              mergedTextValues[k.slice(5)] = v;
+            }
+          }
+          return (
+            <div
+              key={`el-${pel.id}`}
+              style={{
+                position: "absolute",
+                left: `${pel.x}px`,
+                top: `${pel.y}px`,
+                width: `${pel.width}px`,
+                height: `${pel.height}px`,
+                transform: pel.rotation ? `rotate(${pel.rotation}deg)` : undefined,
+                zIndex: z,
+                pointerEvents: "none",
+              }}
+            >
+              <ElementVisual
+                element={def}
+                width={pel.width}
+                height={pel.height}
+                colorOverride={pel.colorOverride}
+                monochromeTint={pel.monochromeTint}
+                textValues={mergedTextValues}
+                showSlotOutlines={false}
+              />
+            </div>
+          );
+        }
+
+        const zone = zoneMap.get(layer.id);
+        if (!zone) return null;
 
         if (zone.type === "FOTO_PROFISSIONAL") {
           return (
             <div
-              key={zone.id}
+              key={`zone-${zone.id}`}
               style={{
                 position: "absolute",
                 left: `${zone.x}px`,
@@ -369,7 +383,7 @@ export function UniversalPostCanvas({
           const { text, pdfLink } = resolveTextBinding(zone);
           return (
             <div
-              key={zone.id}
+              key={`zone-${zone.id}`}
               style={{
                 position: "absolute",
                 left: `${zone.x}px`,
@@ -410,7 +424,7 @@ export function UniversalPostCanvas({
               height: "150px",
               background: "rgba(59, 67, 141, 0.09)",
               borderBottom: "2px dashed rgba(59, 67, 141, 0.55)",
-              zIndex: 60,
+              zIndex: 1000,
               display: "flex",
               alignItems: "center",
               justifyContent: "center",
@@ -431,7 +445,7 @@ export function UniversalPostCanvas({
               height: "140px",
               background: "rgba(59, 67, 141, 0.09)",
               borderTop: "2px dashed rgba(59, 67, 141, 0.55)",
-              zIndex: 60,
+              zIndex: 1000,
               display: "flex",
               alignItems: "center",
               justifyContent: "center",

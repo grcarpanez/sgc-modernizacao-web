@@ -7,14 +7,19 @@ import {
   AlignLeft,
   AlignRight,
   AlignVerticalJustifyCenter,
+  ArrowDown,
   ArrowDownToLine,
+  ArrowUp,
   ArrowUpToLine,
   CalendarDays,
   Camera,
   Check,
+  ChevronDown,
+  ChevronUp,
   Copy,
   CopyPlus,
   ImagePlus,
+  Layers,
   LayoutGrid,
   Loader2,
   Maximize2,
@@ -37,10 +42,15 @@ import {
   type SnapGuideLine,
 } from "@/lib/snapEngine";
 import {
+  appendElementOnTop,
+  appendZoneOnTop,
+  getOrderedStudioLayers,
   parseElementTextSlots,
   parseStudioLayout,
+  reorderStudioLayer,
   type DateDisplayFormat,
   type ElementCategory,
+  type LayerMoveDirection,
   type MarketingElement,
   type PlacedElement,
   type SemanticZoneType,
@@ -189,6 +199,29 @@ export function StudioWorkspaceEditor({
 
   const elementMap = useMemo(() => new Map(elements.map((e) => [e.id, e])), [elements]);
 
+  const orderedLayers = useMemo(() => getOrderedStudioLayers(currentLayout), [currentLayout]);
+
+  const zoneMap = useMemo(
+    () => new Map(currentLayout.zones.map((z) => [z.id, z])),
+    [currentLayout.zones]
+  );
+
+  const placedElementMap = useMemo(
+    () => new Map(currentLayout.placedElements.map((e) => [e.id, e])),
+    [currentLayout.placedElements]
+  );
+
+  const selectedLayerIndex = useMemo(() => {
+    if (!selected) return -1;
+    return orderedLayers.findIndex(
+      (item) => item.kind === selected.kind && item.id === selected.id
+    );
+  }, [selected, orderedLayers]);
+
+  const canMoveSelectedUp =
+    selectedLayerIndex !== -1 && selectedLayerIndex < orderedLayers.length - 1;
+  const canMoveSelectedDown = selectedLayerIndex > 0;
+
   const allBoxes: BoxRect[] = useMemo(() => {
     const list: BoxRect[] = [];
     for (const z of currentLayout.zones) {
@@ -331,7 +364,7 @@ export function StudioWorkspaceEditor({
       };
     }
 
-    setCurrentLayout((prev) => ({ ...prev, zones: [...prev.zones, newZone] }));
+    setCurrentLayout((prev) => appendZoneOnTop(prev, newZone));
     setSelected({ kind: "zone", id });
     setShowAddZoneMenu(false);
   };
@@ -361,7 +394,7 @@ export function StudioWorkspaceEditor({
       textValues: defaultTextValues,
     };
 
-    setCurrentLayout((prev) => ({ ...prev, placedElements: [...prev.placedElements, placed] }));
+    setCurrentLayout((prev) => appendElementOnTop(prev, placed));
     setSelected({ kind: "element", id });
   };
 
@@ -512,7 +545,7 @@ export function StudioWorkspaceEditor({
         x: Math.min(canvasWidth - selectedZone.width, selectedZone.x + 24),
         y: Math.min(canvasHeight - selectedZone.height, selectedZone.y + 24),
       };
-      setCurrentLayout((prev) => ({ ...prev, zones: [...prev.zones, clone] }));
+      setCurrentLayout((prev) => appendZoneOnTop(prev, clone));
       setSelected({ kind: "zone", id: clone.id });
     } else if (selected.kind === "element" && selectedPlacedElement) {
       const clone: PlacedElement = {
@@ -522,26 +555,25 @@ export function StudioWorkspaceEditor({
         y: Math.min(canvasHeight - selectedPlacedElement.height, selectedPlacedElement.y + 24),
         textValues: { ...(selectedPlacedElement.textValues || {}) },
       };
-      setCurrentLayout((prev) => ({
-        ...prev,
-        placedElements: [...prev.placedElements, clone],
-      }));
+      setCurrentLayout((prev) => appendElementOnTop(prev, clone));
       setSelected({ kind: "element", id: clone.id });
     }
   };
 
-  const reorderSelectedElement = (dir: "front" | "back") => {
-    if (selected?.kind !== "element") return;
-    setCurrentLayout((prev) => {
-      const idx = prev.placedElements.findIndex((e) => e.id === selected.id);
-      if (idx === -1) return prev;
-      const arr = [...prev.placedElements];
-      const [item] = arr.splice(idx, 1);
-      if (dir === "front") arr.push(item);
-      else arr.unshift(item);
-      return { ...prev, placedElements: arr };
-    });
-  };
+  const moveLayer = useCallback(
+    (target: { kind: "zone" | "element"; id: string }, dir: LayerMoveDirection) => {
+      setCurrentLayout((prev) => reorderStudioLayer(prev, target, dir));
+    },
+    [setCurrentLayout]
+  );
+
+  const reorderSelected = useCallback(
+    (dir: LayerMoveDirection) => {
+      if (!selected) return;
+      moveLayer(selected, dir);
+    },
+    [selected, moveLayer]
+  );
 
   const deleteSelected = useCallback(() => {
     if (!selected) return;
@@ -759,11 +791,82 @@ export function StudioWorkspaceEditor({
           backgroundColor: "#FFFFFF",
           border: "2px solid #9333EA",
           cursor: h.cursor,
+          pointerEvents: "auto",
           zIndex: 40,
           ...h.style,
         }}
       />
     ));
+  };
+
+  const renderLayerOrderControls = () => {
+    if (!selected || selectedLayerIndex === -1) return null;
+    const total = orderedLayers.length;
+    const levelNumber = selectedLayerIndex + 1;
+    const positionLabel =
+      total <= 1
+        ? "Única camada"
+        : levelNumber === total
+        ? `Nível ${levelNumber} de ${total} (Frente)`
+        : levelNumber === 1
+        ? `Nível 1 de ${total} (Fundo)`
+        : `Nível ${levelNumber} de ${total}`;
+
+    return (
+      <div className="bg-slate-50 border border-slate-200 rounded-xl p-2.5 space-y-2">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[11px] font-bold text-slate-700 flex items-center gap-1.5">
+            <Layers className="w-3.5 h-3.5 text-[#3B438D]" />
+            Camada na Arte
+          </span>
+          <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-white border border-slate-200 text-slate-600">
+            {positionLabel}
+          </span>
+        </div>
+        <div className="grid grid-cols-2 gap-1.5">
+          <button
+            type="button"
+            onClick={() => reorderSelected("up")}
+            disabled={!canMoveSelectedUp}
+            className="inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg border border-slate-300 bg-white text-[11px] font-bold text-slate-700 hover:bg-indigo-50 hover:border-[#3B438D] hover:text-[#3B438D] disabled:opacity-40 disabled:hover:bg-white disabled:hover:border-slate-300 disabled:hover:text-slate-700 transition"
+            title="Subir 1 camada (mais à frente)"
+          >
+            <ArrowUp className="w-3.5 h-3.5" />
+            Subir nível
+          </button>
+          <button
+            type="button"
+            onClick={() => reorderSelected("down")}
+            disabled={!canMoveSelectedDown}
+            className="inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg border border-slate-300 bg-white text-[11px] font-bold text-slate-700 hover:bg-indigo-50 hover:border-[#3B438D] hover:text-[#3B438D] disabled:opacity-40 disabled:hover:bg-white disabled:hover:border-slate-300 disabled:hover:text-slate-700 transition"
+            title="Descer 1 camada (mais atrás)"
+          >
+            <ArrowDown className="w-3.5 h-3.5" />
+            Descer nível
+          </button>
+          <button
+            type="button"
+            onClick={() => reorderSelected("front")}
+            disabled={!canMoveSelectedUp}
+            className="inline-flex items-center justify-center gap-1 px-2 py-1 rounded-lg border border-slate-200 bg-white text-[10px] font-semibold text-slate-600 hover:bg-slate-100 disabled:opacity-40 transition"
+            title="Trazer para a frente de todos os outros itens"
+          >
+            <ArrowUpToLine className="w-3 h-3" />
+            Frente de tudo
+          </button>
+          <button
+            type="button"
+            onClick={() => reorderSelected("back")}
+            disabled={!canMoveSelectedDown}
+            className="inline-flex items-center justify-center gap-1 px-2 py-1 rounded-lg border border-slate-200 bg-white text-[10px] font-semibold text-slate-600 hover:bg-slate-100 disabled:opacity-40 transition"
+            title="Enviar para trás de todos os outros itens"
+          >
+            <ArrowDownToLine className="w-3 h-3" />
+            Fundo de tudo
+          </button>
+        </div>
+      </div>
+    );
   };
 
   return (
@@ -1117,22 +1220,41 @@ export function StudioWorkspaceEditor({
               <span className="w-px h-5 bg-slate-200 mx-1" />
               <button
                 type="button"
-                onClick={() => reorderSelectedElement("front")}
-                disabled={selected?.kind !== "element"}
+                onClick={() => reorderSelected("up")}
+                disabled={!canMoveSelectedUp}
                 className="p-1.5 rounded-lg text-slate-600 hover:bg-slate-100 disabled:opacity-35"
-                title="Trazer elemento para frente"
+                title="Subir 1 nível (trazer para frente)"
+              >
+                <ArrowUp className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => reorderSelected("down")}
+                disabled={!canMoveSelectedDown}
+                className="p-1.5 rounded-lg text-slate-600 hover:bg-slate-100 disabled:opacity-35"
+                title="Descer 1 nível (enviar para trás)"
+              >
+                <ArrowDown className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => reorderSelected("front")}
+                disabled={!canMoveSelectedUp}
+                className="p-1.5 rounded-lg text-slate-600 hover:bg-slate-100 disabled:opacity-35"
+                title="Trazer para a frente de tudo (topo)"
               >
                 <ArrowUpToLine className="w-4 h-4" />
               </button>
               <button
                 type="button"
-                onClick={() => reorderSelectedElement("back")}
-                disabled={selected?.kind !== "element"}
+                onClick={() => reorderSelected("back")}
+                disabled={!canMoveSelectedDown}
                 className="p-1.5 rounded-lg text-slate-600 hover:bg-slate-100 disabled:opacity-35"
-                title="Enviar elemento para trás"
+                title="Enviar para trás de tudo (fundo)"
               >
                 <ArrowDownToLine className="w-4 h-4" />
               </button>
+              <span className="w-px h-5 bg-slate-200 mx-1" />
               <button
                 type="button"
                 onClick={duplicateSelected}
@@ -1268,56 +1390,53 @@ export function StudioWorkspaceEditor({
                 </div>
               )}
 
-              {/* Elementos colocados da Biblioteca */}
-              {currentLayout.placedElements.map((pel) => {
-                const def = elementMap.get(pel.elementId);
-                if (!def) return null;
-                const isSel = selected?.kind === "element" && selected.id === pel.id;
-                return (
-                  <div
-                    key={pel.id}
-                    onPointerDown={(ev) =>
-                      startDrag(ev, "element", pel.id, {
-                        x: pel.x,
-                        y: pel.y,
-                        width: pel.width,
-                        height: pel.height,
-                      })
-                    }
-                    style={{
-                      position: "absolute",
-                      left: `${pel.x}px`,
-                      top: `${pel.y}px`,
-                      width: `${pel.width}px`,
-                      height: `${pel.height}px`,
-                      transform: pel.rotation ? `rotate(${pel.rotation}deg)` : undefined,
-                      cursor: "move",
-                      outline: isSel ? "3px solid #9333EA" : "1.5px dashed transparent",
-                      zIndex: isSel ? 25 : 10,
-                    }}
-                  >
-                    <ElementVisual
-                      element={def}
-                      width={pel.width}
-                      height={pel.height}
-                      colorOverride={pel.colorOverride}
-                      monochromeTint={pel.monochromeTint}
-                      textValues={pel.textValues}
-                      showSlotOutlines={isSel}
-                    />
-                    {isSel &&
-                      renderResizeHandles(
-                        "element",
-                        pel.id,
-                        { x: pel.x, y: pel.y, width: pel.width, height: pel.height },
-                        def.elementKind !== "CARD_COM_TEXTO"
-                      )}
-                  </div>
-                );
-              })}
+              {/* Camadas unificadas da arte (Peças + Áreas na ordem real de empilhamento!) */}
+              {orderedLayers.map((layer, stackIdx) => {
+                const layerZIndex = 5 + stackIdx;
 
-              {/* Zonas Semânticas Demarcadas (Agenda / Contatos / Área Livre / Texto / Foto) */}
-              {currentLayout.zones.map((zone) => {
+                if (layer.kind === "element") {
+                  const pel = placedElementMap.get(layer.id);
+                  if (!pel) return null;
+                  const def = elementMap.get(pel.elementId);
+                  if (!def) return null;
+                  const isSel = selected?.kind === "element" && selected.id === pel.id;
+                  return (
+                    <div
+                      key={`el-${pel.id}`}
+                      onPointerDown={(ev) =>
+                        startDrag(ev, "element", pel.id, {
+                          x: pel.x,
+                          y: pel.y,
+                          width: pel.width,
+                          height: pel.height,
+                        })
+                      }
+                      style={{
+                        position: "absolute",
+                        left: `${pel.x}px`,
+                        top: `${pel.y}px`,
+                        width: `${pel.width}px`,
+                        height: `${pel.height}px`,
+                        transform: pel.rotation ? `rotate(${pel.rotation}deg)` : undefined,
+                        cursor: "move",
+                        zIndex: layerZIndex,
+                      }}
+                    >
+                      <ElementVisual
+                        element={def}
+                        width={pel.width}
+                        height={pel.height}
+                        colorOverride={pel.colorOverride}
+                        monochromeTint={pel.monochromeTint}
+                        textValues={pel.textValues}
+                        showSlotOutlines={isSel}
+                      />
+                    </div>
+                  );
+                }
+
+                const zone = zoneMap.get(layer.id);
+                if (!zone) return null;
                 const meta = ZONE_META[zone.type];
                 const isSel = selected?.kind === "zone" && selected.id === zone.id;
                 const isTextZone = zone.type === "CAMPO_TEXTO";
@@ -1326,7 +1445,7 @@ export function StudioWorkspaceEditor({
 
                 return (
                   <div
-                    key={zone.id}
+                    key={`zone-${zone.id}`}
                     onPointerDown={(ev) =>
                       startDrag(ev, "zone", zone.id, {
                         x: zone.x,
@@ -1344,7 +1463,7 @@ export function StudioWorkspaceEditor({
                       transform: zone.rotation ? `rotate(${zone.rotation}deg)` : undefined,
                       cursor: "move",
                       border: isSel
-                        ? "3.5px solid #9333EA"
+                        ? "2px dashed transparent"
                         : hasSmartVisual
                         ? `2px dashed ${meta.border}99`
                         : `3px dashed ${meta.border}`,
@@ -1356,7 +1475,7 @@ export function StudioWorkspaceEditor({
                         : isTextZone && zone.textStyle?.borderRadius
                         ? `${zone.textStyle.borderRadius}px`
                         : "10px",
-                      zIndex: isSel ? 30 : 18,
+                      zIndex: layerZIndex,
                       boxSizing: "border-box",
                       display: "flex",
                       alignItems: "center",
@@ -1364,37 +1483,39 @@ export function StudioWorkspaceEditor({
                       padding: 0,
                     }}
                   >
-                    {/* Etiqueta semântica flutuante no topo esquerdo da zona */}
-                    <div
-                      style={{
-                        position: "absolute",
-                        top: "-34px",
-                        left: "0",
-                        backgroundColor: isSel ? "#9333EA" : meta.badgeBg,
-                        color: "#FFFFFF",
-                        padding: "4px 14px",
-                        borderRadius: "9999px",
-                        fontSize: "19px",
-                        fontWeight: 700,
-                        whiteSpace: "nowrap",
-                        boxShadow: "0 2px 6px rgba(0,0,0,0.18)",
-                        pointerEvents: "none",
-                      }}
-                    >
-                      {zone.label}
-                      {zone.type === "CONTATOS_UNIDADE" && zone.contactFields && (
-                        <span style={{ fontWeight: 400, opacity: 0.9 }}>
-                          {" "}
-                          • {[
-                            zone.contactFields.includePhones ? "Fones" : null,
-                            zone.contactFields.includeAddress ? "Endereço" : null,
-                            zone.contactFields.includeEmail ? "E-mail" : null,
-                          ]
-                            .filter(Boolean)
-                            .join(" + ")}
-                        </span>
-                      )}
-                    </div>
+                    {/* Etiqueta semântica flutuante no topo esquerdo da zona (quando não selecionada; quando selecionada sobe no overlay) */}
+                    {!isSel && (
+                      <div
+                        style={{
+                          position: "absolute",
+                          top: "-34px",
+                          left: "0",
+                          backgroundColor: meta.badgeBg,
+                          color: "#FFFFFF",
+                          padding: "4px 14px",
+                          borderRadius: "9999px",
+                          fontSize: "19px",
+                          fontWeight: 700,
+                          whiteSpace: "nowrap",
+                          boxShadow: "0 2px 6px rgba(0,0,0,0.18)",
+                          pointerEvents: "none",
+                        }}
+                      >
+                        {zone.label}
+                        {zone.type === "CONTATOS_UNIDADE" && zone.contactFields && (
+                          <span style={{ fontWeight: 400, opacity: 0.9 }}>
+                            {" "}
+                            • {[
+                              zone.contactFields.includePhones ? "Fones" : null,
+                              zone.contactFields.includeAddress ? "Endereço" : null,
+                              zone.contactFields.includeEmail ? "E-mail" : null,
+                            ]
+                              .filter(Boolean)
+                              .join(" + ")}
+                          </span>
+                        )}
+                      </div>
+                    )}
 
                     {isTextZone && zone.textStyle ? (
                       <div style={{ width: "100%", height: "100%", pointerEvents: "none" }}>
@@ -1429,17 +1550,110 @@ export function StudioWorkspaceEditor({
                         {zone.width} × {zone.height} px
                       </div>
                     )}
-
-                    {isSel &&
-                      renderResizeHandles(
-                        "zone",
-                        zone.id,
-                        { x: zone.x, y: zone.y, width: zone.width, height: zone.height },
-                        false
-                      )}
                   </div>
                 );
               })}
+
+              {/* OVERLAY DE SELEÇÃO ACIMA DE TUDO: mostra o contorno roxo e as 8 alças sem alterar a camada visual real do item! */}
+              {selectedZone && (
+                <div
+                  style={{
+                    position: "absolute",
+                    left: `${selectedZone.x}px`,
+                    top: `${selectedZone.y}px`,
+                    width: `${selectedZone.width}px`,
+                    height: `${selectedZone.height}px`,
+                    transform: selectedZone.rotation
+                      ? `rotate(${selectedZone.rotation}deg)`
+                      : undefined,
+                    border: "3.5px solid #9333EA",
+                    borderRadius:
+                      selectedZone.type === "FOTO_PROFISSIONAL"
+                        ? selectedZone.photoStyle?.shape === "circle"
+                          ? "9999px"
+                          : `${selectedZone.photoStyle?.borderRadius ?? 34}px`
+                        : selectedZone.type === "CAMPO_TEXTO" && selectedZone.textStyle?.borderRadius
+                        ? `${selectedZone.textStyle.borderRadius}px`
+                        : "10px",
+                    boxSizing: "border-box",
+                    pointerEvents: "none",
+                    zIndex: Math.max(500, 10 + orderedLayers.length),
+                  }}
+                >
+                  <div
+                    style={{
+                      position: "absolute",
+                      top: "-34px",
+                      left: "0",
+                      backgroundColor: "#9333EA",
+                      color: "#FFFFFF",
+                      padding: "4px 14px",
+                      borderRadius: "9999px",
+                      fontSize: "19px",
+                      fontWeight: 700,
+                      whiteSpace: "nowrap",
+                      boxShadow: "0 2px 6px rgba(0,0,0,0.22)",
+                      pointerEvents: "none",
+                    }}
+                  >
+                    {selectedZone.label}
+                    {selectedZone.type === "CONTATOS_UNIDADE" && selectedZone.contactFields && (
+                      <span style={{ fontWeight: 400, opacity: 0.9 }}>
+                        {" "}
+                        • {[
+                          selectedZone.contactFields.includePhones ? "Fones" : null,
+                          selectedZone.contactFields.includeAddress ? "Endereço" : null,
+                          selectedZone.contactFields.includeEmail ? "E-mail" : null,
+                        ]
+                          .filter(Boolean)
+                          .join(" + ")}
+                      </span>
+                    )}
+                  </div>
+                  {renderResizeHandles(
+                    "zone",
+                    selectedZone.id,
+                    {
+                      x: selectedZone.x,
+                      y: selectedZone.y,
+                      width: selectedZone.width,
+                      height: selectedZone.height,
+                    },
+                    false
+                  )}
+                </div>
+              )}
+
+              {selectedPlacedElement && selectedElementDef && (
+                <div
+                  style={{
+                    position: "absolute",
+                    left: `${selectedPlacedElement.x}px`,
+                    top: `${selectedPlacedElement.y}px`,
+                    width: `${selectedPlacedElement.width}px`,
+                    height: `${selectedPlacedElement.height}px`,
+                    transform: selectedPlacedElement.rotation
+                      ? `rotate(${selectedPlacedElement.rotation}deg)`
+                      : undefined,
+                    outline: "3px solid #9333EA",
+                    boxSizing: "border-box",
+                    pointerEvents: "none",
+                    zIndex: Math.max(500, 10 + orderedLayers.length),
+                  }}
+                >
+                  {renderResizeHandles(
+                    "element",
+                    selectedPlacedElement.id,
+                    {
+                      x: selectedPlacedElement.x,
+                      y: selectedPlacedElement.y,
+                      width: selectedPlacedElement.width,
+                      height: selectedPlacedElement.height,
+                    },
+                    selectedElementDef.elementKind !== "CARD_COM_TEXTO"
+                  )}
+                </div>
+              )}
 
               {/* LINHAS-GUIA MAGENTA DE ALINHAMENTO E ETIQUETAS DE DISTÂNCIA (ESTILO CANVA!) */}
               <svg
@@ -1449,7 +1663,7 @@ export function StudioWorkspaceEditor({
                   position: "absolute",
                   inset: 0,
                   pointerEvents: "none",
-                  zIndex: 50,
+                  zIndex: Math.max(600, 20 + orderedLayers.length),
                 }}
               >
                 {activeGuides.map((g, idx) =>
@@ -1572,6 +1786,8 @@ export function StudioWorkspaceEditor({
               </div>
             ) : selectedZone ? (
               <div className="space-y-3.5 text-xs">
+                {renderLayerOrderControls()}
+
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">Nome desta Área</label>
                   <input
@@ -2158,6 +2374,8 @@ export function StudioWorkspaceEditor({
               <div className="space-y-3.5 text-xs">
                 <div className="font-bold text-slate-900">{selectedElementDef.name}</div>
 
+                {renderLayerOrderControls()}
+
                 {/* Coordenadas e Rotação */}
                 <div className="grid grid-cols-2 gap-2">
                   {[
@@ -2285,45 +2503,106 @@ export function StudioWorkspaceEditor({
             ) : null}
           </div>
 
-          {/* Lista rápida de Camadas / Áreas demarcadas */}
+          {/* Lista de Camadas (do topo/frente para o fundo, com botões para subir e descer 1 nível!) */}
           <div className="bg-white rounded-2xl border border-slate-200 p-4 space-y-2">
-            <div className="text-xs font-bold text-slate-800">
-              Áreas e Elementos nesta Arte ({currentLayout.zones.length + currentLayout.placedElements.length})
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                <Layers className="w-3.5 h-3.5 text-[#3B438D]" />
+                Camadas desta Arte ({orderedLayers.length})
+              </div>
             </div>
-            <div className="space-y-1 max-h-52 overflow-y-auto">
-              {currentLayout.zones.map((z) => (
-                <button
-                  key={z.id}
-                  type="button"
-                  onClick={() => setSelected({ kind: "zone", id: z.id })}
-                  className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs flex items-center justify-between ${
-                    selected?.kind === "zone" && selected.id === z.id
-                      ? "bg-purple-100 text-purple-900 font-bold"
-                      : "hover:bg-slate-50 text-slate-700"
-                  }`}
-                >
-                  <span className="truncate">{z.label}</span>
-                  <span className="text-[10px] text-slate-400">Área</span>
-                </button>
-              ))}
-              {currentLayout.placedElements.map((pel) => {
-                const def = elementMap.get(pel.elementId);
+            <p className="text-[11px] text-slate-500 leading-snug">
+              Quem está mais acima na lista aparece <strong>na frente</strong> na arte. Use as
+              setas para subir ou descer nível.
+            </p>
+            <div className="space-y-1 max-h-64 overflow-y-auto pr-0.5">
+              {[...orderedLayers].reverse().map((layer, revIdx) => {
+                const stackIdx = orderedLayers.length - 1 - revIdx;
+                const levelNum = stackIdx + 1;
+                const isTop = stackIdx === orderedLayers.length - 1;
+                const isBottom = stackIdx === 0;
+                const isSel = selected?.kind === layer.kind && selected.id === layer.id;
+
+                let label = "Item";
+                let kindLabel = layer.kind === "zone" ? "Área" : "Peça";
+                if (layer.kind === "zone") {
+                  const z = zoneMap.get(layer.id);
+                  if (!z) return null;
+                  label = z.label;
+                } else {
+                  const pel = placedElementMap.get(layer.id);
+                  if (!pel) return null;
+                  const def = elementMap.get(pel.elementId);
+                  label = def?.name ?? "Elemento";
+                }
+
                 return (
-                  <button
-                    key={pel.id}
-                    type="button"
-                    onClick={() => setSelected({ kind: "element", id: pel.id })}
-                    className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs flex items-center justify-between ${
-                      selected?.kind === "element" && selected.id === pel.id
-                        ? "bg-purple-100 text-purple-900 font-bold"
-                        : "hover:bg-slate-50 text-slate-700"
+                  <div
+                    key={`${layer.kind}:${layer.id}`}
+                    className={`w-full px-2 py-1.5 rounded-lg text-xs flex items-center justify-between gap-1.5 border transition ${
+                      isSel
+                        ? "bg-purple-50 text-purple-950 border-purple-300 font-bold"
+                        : "bg-white border-transparent hover:bg-slate-50 hover:border-slate-200 text-slate-700"
                     }`}
                   >
-                    <span className="truncate">{def?.name ?? "Elemento"}</span>
-                    <span className="text-[10px] text-slate-400">Peça</span>
-                  </button>
+                    <button
+                      type="button"
+                      onClick={() => setSelected({ kind: layer.kind, id: layer.id })}
+                      className="flex-1 min-w-0 flex items-center gap-1.5 text-left"
+                    >
+                      <span
+                        className={`w-5 h-5 rounded-md text-[10px] font-bold flex items-center justify-center shrink-0 ${
+                          isSel
+                            ? "bg-purple-600 text-white"
+                            : "bg-slate-100 text-slate-500"
+                        }`}
+                        title={`Camada ${levelNum} de ${orderedLayers.length}`}
+                      >
+                        {levelNum}
+                      </span>
+                      <span className="truncate">{label}</span>
+                      <span className="text-[10px] text-slate-400 font-normal shrink-0">
+                        {kindLabel}
+                      </span>
+                    </button>
+                    <div className="flex items-center gap-0.5 shrink-0">
+                      <button
+                        type="button"
+                        disabled={isTop}
+                        onClick={(ev) => {
+                          ev.stopPropagation();
+                          setSelected({ kind: layer.kind, id: layer.id });
+                          moveLayer({ kind: layer.kind, id: layer.id }, "up");
+                        }}
+                        className="p-1 rounded-md text-slate-600 hover:bg-indigo-100 hover:text-[#3B438D] disabled:opacity-25 disabled:hover:bg-transparent disabled:hover:text-slate-600 transition"
+                        title="Subir 1 nível (mais à frente)"
+                        aria-label={`Subir 1 nível de ${label}`}
+                      >
+                        <ChevronUp className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isBottom}
+                        onClick={(ev) => {
+                          ev.stopPropagation();
+                          setSelected({ kind: layer.kind, id: layer.id });
+                          moveLayer({ kind: layer.kind, id: layer.id }, "down");
+                        }}
+                        className="p-1 rounded-md text-slate-600 hover:bg-indigo-100 hover:text-[#3B438D] disabled:opacity-25 disabled:hover:bg-transparent disabled:hover:text-slate-600 transition"
+                        title="Descer 1 nível (mais atrás)"
+                        aria-label={`Descer 1 nível de ${label}`}
+                      >
+                        <ChevronDown className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
                 );
               })}
+              {orderedLayers.length === 0 && (
+                <div className="text-[11px] text-slate-400 text-center py-3">
+                  Nenhum elemento ou área adicionada ainda.
+                </div>
+              )}
             </div>
           </div>
         </div>
