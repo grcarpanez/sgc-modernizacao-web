@@ -2,7 +2,6 @@ package br.com.abbac.sgc.marketing.service;
 
 import br.com.abbac.sgc.marketing.dto.MarketingTemplateDto;
 import br.com.abbac.sgc.marketing.dto.MarketingTemplateRequest;
-import br.com.abbac.sgc.marketing.model.PostType;
 import br.com.abbac.sgc.marketing.model.TmpMarketingTemplate;
 import br.com.abbac.sgc.marketing.repository.TmpMarketingTemplateRepository;
 import br.com.abbac.sgc.marketing.repository.TmpMarketingUnitRepository;
@@ -21,21 +20,25 @@ public class MarketingTemplateService {
     private final TmpMarketingTemplateRepository templateRepository;
     private final TmpMarketingUnitRepository unitRepository;
     private final TmpMarketingWeekRepository weekRepository;
+    private final MarketingPostTypeService postTypeService;
 
     public MarketingTemplateService(
             TmpMarketingTemplateRepository templateRepository,
             TmpMarketingUnitRepository unitRepository,
-            TmpMarketingWeekRepository weekRepository
+            TmpMarketingWeekRepository weekRepository,
+            MarketingPostTypeService postTypeService
     ) {
         this.templateRepository = templateRepository;
         this.unitRepository = unitRepository;
         this.weekRepository = weekRepository;
+        this.postTypeService = postTypeService;
     }
 
     @Transactional(readOnly = true)
-    public List<MarketingTemplateDto> listAll(PostType postType) {
-        List<TmpMarketingTemplate> list = (postType != null)
-                ? templateRepository.findByPostTypeAndActiveTrueOrderByIsDefaultDescNameAsc(postType)
+    public List<MarketingTemplateDto> listAll(String postType) {
+        List<TmpMarketingTemplate> list = (postType != null && !postType.isBlank())
+                ? templateRepository.findByPostTypeAndActiveTrueOrderByIsDefaultDescNameAsc(
+                        MarketingPostTypeService.normalizeCode(postType))
                 : templateRepository.findAllByOrderByPostTypeAscIsDefaultDescNameAsc();
         return list.stream().map(this::toDto).toList();
     }
@@ -46,13 +49,14 @@ public class MarketingTemplateService {
             return templateRepository.findById(templateId)
                     .orElseThrow(() -> new NoSuchElementException("Modelo de arte não encontrado."));
         }
-        return getDefaultForPostType(PostType.AGENDA_SEMANAL);
+        return getDefaultForPostType(MarketingPostTypeService.AGENDA_SEMANAL_CODE);
     }
 
     @Transactional(readOnly = true)
-    public TmpMarketingTemplate getDefaultForPostType(PostType postType) {
-        return templateRepository.findFirstByPostTypeAndIsDefaultTrueAndActiveTrue(postType)
-                .or(() -> templateRepository.findFirstByPostTypeAndActiveTrueOrderByNameAsc(postType))
+    public TmpMarketingTemplate getDefaultForPostType(String postType) {
+        String normalized = MarketingPostTypeService.normalizeCode(postType);
+        return templateRepository.findFirstByPostTypeAndIsDefaultTrueAndActiveTrue(normalized)
+                .or(() -> templateRepository.findFirstByPostTypeAndActiveTrueOrderByNameAsc(normalized))
                 .or(templateRepository::findFirstByIsDefaultTrueAndActiveTrue)
                 .orElseGet(() -> templateRepository.findAll().stream()
                         .findFirst()
@@ -61,30 +65,32 @@ public class MarketingTemplateService {
 
     @Transactional
     public MarketingTemplateDto create(MarketingTemplateRequest request) {
+        String validPostType = postTypeService.requireValidCode(request.postType());
         String code = normalizeCode(request.code());
         templateRepository.findByCode(code).ifPresent(existing -> {
             throw new IllegalArgumentException("Já existe uma base cadastrada com o código: " + code);
         });
         if (request.isDefault()) {
-            templateRepository.clearDefaultByPostType(request.postType());
+            templateRepository.clearDefaultByPostType(validPostType);
         }
         TmpMarketingTemplate entity = new TmpMarketingTemplate();
-        applyRequest(entity, request, code);
+        applyRequest(entity, request, code, validPostType);
         return toDto(templateRepository.save(entity));
     }
 
     @Transactional
     public MarketingTemplateDto update(UUID id, MarketingTemplateRequest request) {
+        String validPostType = postTypeService.requireValidCode(request.postType());
         if (!templateRepository.existsById(id)) {
             throw new NoSuchElementException("Modelo de arte não encontrado.");
         }
         if (request.isDefault()) {
-            templateRepository.clearDefaultByPostType(request.postType());
+            templateRepository.clearDefaultByPostType(validPostType);
         }
         TmpMarketingTemplate entity = templateRepository.findById(id)
                 .orElseThrow(() -> new NoSuchElementException("Modelo de arte não encontrado."));
         String code = normalizeCode(request.code());
-        applyRequest(entity, request, code);
+        applyRequest(entity, request, code, validPostType);
         return toDto(templateRepository.save(entity));
     }
 
@@ -98,7 +104,7 @@ public class MarketingTemplateService {
         if (existing.isDefault()) {
             return toDto(existing);
         }
-        PostType postType = existing.getPostType();
+        String postType = existing.getPostType();
         templateRepository.clearDefaultByPostType(postType);
         TmpMarketingTemplate managed = templateRepository.findById(id)
                 .orElseThrow(() -> new NoSuchElementException("Base de arte não encontrada."));
@@ -157,10 +163,10 @@ public class MarketingTemplateService {
         return toDto(templateRepository.save(copy));
     }
 
-    private void applyRequest(TmpMarketingTemplate entity, MarketingTemplateRequest request, String code) {
+    private void applyRequest(TmpMarketingTemplate entity, MarketingTemplateRequest request, String code, String validPostType) {
         entity.setCode(code);
         entity.setName(request.name().trim());
-        entity.setPostType(request.postType());
+        entity.setPostType(validPostType);
         if (request.primaryColor() != null && !request.primaryColor().isBlank()) entity.setPrimaryColor(request.primaryColor().trim());
         if (request.secondaryColor() != null && !request.secondaryColor().isBlank()) entity.setSecondaryColor(request.secondaryColor().trim());
         if (request.whatsappColor() != null && !request.whatsappColor().isBlank()) entity.setWhatsappColor(request.whatsappColor().trim());

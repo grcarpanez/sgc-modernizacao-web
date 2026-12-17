@@ -1,4 +1,25 @@
-export type PostType = "AGENDA_SEMANAL" | "CARROSSEL_DIA" | "AVISO" | "CAMPANHA";
+export type PostType = string;
+
+export interface MarketingPostType {
+  code: string;
+  name: string;
+  description: string | null;
+  icon: string;
+  supportsCarousel: boolean;
+  isSystem: boolean;
+  sortOrder: number;
+  active: boolean;
+}
+
+export interface MarketingPostTypeRequest {
+  code?: string;
+  name: string;
+  description?: string | null;
+  icon?: string;
+  supportsCarousel?: boolean;
+  sortOrder?: number;
+  active?: boolean;
+}
 export type ServiceItemType = "CONSULTA" | "EXAME" | "SERVICO";
 export type FeedAspect = "PORTRAIT_3_4" | "PORTRAIT_4_5";
 export type SplitMode = "AUTO" | "SINGLE" | "SPLIT_2";

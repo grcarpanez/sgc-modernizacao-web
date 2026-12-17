@@ -1,4 +1,6 @@
 import type {
+  MarketingPostType,
+  MarketingPostTypeRequest,
   MarketingProfessional,
   MarketingProfessionalRequest,
   MarketingTemplate,
@@ -115,6 +117,27 @@ export const marketingApi = {
 
   deactivateProfessional: (id: string) =>
     request<void>(`/api/v1/marketing/professionals/${id}`, {
+      method: "DELETE",
+    }),
+
+  // Tipos de Post (cadastráveis dinamicamente)
+  listPostTypes: (onlyActive = false) =>
+    request<MarketingPostType[]>(`/api/v1/marketing/post-types?onlyActive=${onlyActive}`),
+
+  createPostType: (payload: MarketingPostTypeRequest) =>
+    request<MarketingPostType>("/api/v1/marketing/post-types", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  updatePostType: (code: string, payload: MarketingPostTypeRequest) =>
+    request<MarketingPostType>(`/api/v1/marketing/post-types/${encodeURIComponent(code)}`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+
+  deletePostType: (code: string) =>
+    request<void>(`/api/v1/marketing/post-types/${encodeURIComponent(code)}`, {
       method: "DELETE",
     }),
 

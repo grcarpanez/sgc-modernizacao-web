@@ -17,9 +17,8 @@ public class TmpMarketingTemplate {
     @Column(nullable = false, length = 120)
     private String name;
 
-    @Enumerated(EnumType.STRING)
-    @Column(name = "post_type", nullable = false, length = 30)
-    private PostType postType = PostType.AGENDA_SEMANAL;
+    @Column(name = "post_type", nullable = false, length = 40)
+    private String postType = "AGENDA_SEMANAL";
 
     @Column(name = "primary_color", nullable = false, length = 20)
     private String primaryColor = "#3B438D";
@@ -91,8 +90,8 @@ public class TmpMarketingTemplate {
     public void setCode(String code) { this.code = code; }
     public String getName() { return name; }
     public void setName(String name) { this.name = name; }
-    public PostType getPostType() { return postType; }
-    public void setPostType(PostType postType) { this.postType = postType; }
+    public String getPostType() { return postType; }
+    public void setPostType(String postType) { this.postType = postType; }
     public String getPrimaryColor() { return primaryColor; }
     public void setPrimaryColor(String primaryColor) { this.primaryColor = primaryColor; }
     public String getSecondaryColor() { return secondaryColor; }

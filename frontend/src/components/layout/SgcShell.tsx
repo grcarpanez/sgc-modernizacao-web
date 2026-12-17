@@ -56,8 +56,8 @@ export function SgcShell({ children, activeTab, onSelectTab }: SgcShellProps) {
                     : "text-indigo-100 hover:bg-white/10"
                 }`}
               >
-                <CalendarDays className="w-4 h-4 shrink-0" />
-                Agenda Semanal
+                <Sparkles className="w-4 h-4 shrink-0" />
+                Criar Postagem
               </button>
               <button
                 type="button"
@@ -157,7 +157,7 @@ export function SgcShell({ children, activeTab, onSelectTab }: SgcShellProps) {
           <div className="flex items-center gap-1 overflow-x-auto">
             {(
               [
-                ["agenda", "Agenda"],
+                ["agenda", "Criar"],
                 ["unidades", "Unidades"],
                 ["profissionais", "Médicos"],
                 ["bases", "Estúdio"],

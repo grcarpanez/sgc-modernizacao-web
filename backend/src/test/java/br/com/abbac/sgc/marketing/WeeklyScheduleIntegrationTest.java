@@ -491,4 +491,75 @@ class WeeklyScheduleIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.template.id").value(DEFAULT_TEMPLATE_ID));
     }
+
+    @Test
+    void shouldManageDynamicPostTypesAndExposeSeededSpecialistAssets() throws Exception {
+        // 1. Tipos iniciais (incluindo AGENDA_SEMANAL e AGENDA_UNITARIA) + base pronta Especialista + 23 elementos vetoriais
+        MvcResult typesRes = mockMvc.perform(get("/api/v1/marketing/post-types"))
+                .andExpect(status().isOk())
+                .andReturn();
+        String typesBody = typesRes.getResponse().getContentAsString();
+        assertThat(typesBody).contains("AGENDA_SEMANAL");
+        assertThat(typesBody).contains("AGENDA_UNITARIA");
+
+        MvcResult elemsRes = mockMvc.perform(get("/api/v1/marketing/elements"))
+                .andExpect(status().isOk())
+                .andReturn();
+        JsonNode elems = objectMapper.readTree(elemsRes.getResponse().getContentAsString());
+        assertThat(elems.size()).isGreaterThanOrEqualTo(23);
+        assertThat(elemsRes.getResponse().getContentAsString()).contains("Calendário com Relógio");
+        assertThat(elemsRes.getResponse().getContentAsString()).contains("Pílula Bipartida — Profissional");
+
+        mockMvc.perform(get("/api/v1/marketing/templates").param("postType", "AGENDA_UNITARIA"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].code").value("AGENDA_UNITARIA_ESPECIALISTA"))
+                .andExpect(jsonPath("$[0].isDefault").value(true));
+
+        // 2. Criar tipo personalizado, vincular uma base, bloquear exclusão enquanto vinculado e excluir após remover a base
+        String newTypePayload = """
+                {
+                  "name": "Destaque de Exame",
+                  "description": "Divulgação de exames especiais do mês",
+                  "icon": "stethoscope",
+                  "supportsCarousel": true
+                }
+                """;
+        MvcResult createdType = mockMvc.perform(post("/api/v1/marketing/post-types")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(newTypePayload))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.code").value("DESTAQUE_DE_EXAME"))
+                .andReturn();
+        String customCode = objectMapper.readTree(createdType.getResponse().getContentAsString()).get("code").asText();
+
+        String tplForCustom = """
+                {
+                  "code": "BASE_EXAME_TESTE",
+                  "name": "Base Exame Mensal",
+                  "postType": "%s",
+                  "isDefault": false,
+                  "active": true
+                }
+                """.formatted(customCode);
+        MvcResult createdTpl = mockMvc.perform(post("/api/v1/marketing/templates")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(tplForCustom))
+                .andExpect(status().isCreated())
+                .andReturn();
+        String customTplId = objectMapper.readTree(createdTpl.getResponse().getContentAsString()).get("id").asText();
+
+        // Tipo com base vinculada não pode ser excluído
+        mockMvc.perform(delete("/api/v1/marketing/post-types/" + customCode))
+                .andExpect(status().isBadRequest());
+
+        // Tipo de sistema AGENDA_SEMANAL também não pode ser excluído
+        mockMvc.perform(delete("/api/v1/marketing/post-types/AGENDA_SEMANAL"))
+                .andExpect(status().isBadRequest());
+
+        // Após excluir a base vinculada, o tipo personalizado pode ser excluído
+        mockMvc.perform(delete("/api/v1/marketing/templates/" + customTplId))
+                .andExpect(status().isNoContent());
+        mockMvc.perform(delete("/api/v1/marketing/post-types/" + customCode))
+                .andExpect(status().isNoContent());
+    }
 }

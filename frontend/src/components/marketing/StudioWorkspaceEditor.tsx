@@ -10,6 +10,7 @@ import {
   ArrowDownToLine,
   ArrowUpToLine,
   CalendarDays,
+  Camera,
   Check,
   Copy,
   CopyPlus,
@@ -38,15 +39,19 @@ import {
 import {
   parseElementTextSlots,
   parseStudioLayout,
+  type DateDisplayFormat,
   type ElementCategory,
   type MarketingElement,
   type PlacedElement,
   type SemanticZoneType,
   type StudioLayoutData,
   type StudioZone,
+  type TextFieldBinding,
+  type ZoneBadgeIcon,
 } from "@/lib/studioTypes";
 import type { ArtChannel, MarketingTemplate } from "@/lib/types";
 import { ElementVisual } from "./ElementVisual";
+import { SmartPhotoFrameBox, SmartTextZoneBox } from "./ZoneBadgeSvg";
 
 interface StudioWorkspaceEditorProps {
   template: MarketingTemplate;
@@ -83,11 +88,31 @@ const ZONE_META: Record<
   },
   CAMPO_TEXTO: {
     label: "Caixa de Texto",
-    description: "Texto editável com fonte, cor, negrito e faixa de destaque própria",
+    description: "Texto fixo, variável ou ligado ao profissional, data ou unidade",
     badgeBg: "#0F766E",
     border: "#0F766E",
     icon: <Type className="w-3.5 h-3.5" />,
   },
+  FOTO_PROFISSIONAL: {
+    label: "Foto do Profissional",
+    description: "Moldura que puxa a foto do médico (e permite trocar com 1 clique na arte)",
+    badgeBg: "#0369A1",
+    border: "#0369A1",
+    icon: <Camera className="w-3.5 h-3.5" />,
+  },
+};
+
+const BINDING_LABELS: Record<TextFieldBinding, string> = {
+  FIXED: "Texto fixo (ninguém altera na criação)",
+  CUSTOM: "Texto livre (vira campo na criação)",
+  PROFESSIONAL_SPECIALTY: "Especialidade do profissional",
+  PROFESSIONAL_NAME: "Nome do profissional",
+  PROFESSIONAL_CRM: "Registro profissional (CRM/CRO/CRP)",
+  EVENT_DATE: "Data do atendimento (calendário)",
+  UNIT_PHONE: "Telefone / WhatsApp principal da unidade",
+  UNIT_ALL_PHONES: "Todos os telefones da unidade",
+  UNIT_ADDRESS: "Endereço da unidade",
+  UNIT_NAME: "Nome da unidade",
 };
 
 const QUICK_COLORS = [
@@ -258,6 +283,25 @@ export function StudioWorkspaceEditor({
         width: 900,
         height: 820,
       };
+    } else if (type === "FOTO_PROFISSIONAL") {
+      newZone = {
+        id,
+        type,
+        label: "Foto do Profissional",
+        x: 548,
+        y: channel === "STORY" ? 530 : 384,
+        width: 456,
+        height: 580,
+        rotation: 0,
+        photoStyle: {
+          shape: "rounded",
+          borderRadius: 34,
+          borderColor: "#639F57",
+          borderWidth: 8,
+          backgroundColor: "#E2E8F0",
+          fitMode: "cover",
+        },
+      };
     } else {
       newZone = {
         id,
@@ -267,6 +311,7 @@ export function StudioWorkspaceEditor({
         y: Math.round(canvasHeight * 0.42),
         width: 800,
         height: 110,
+        rotation: 0,
         textStyle: {
           defaultText: "Digite o texto aqui",
           fontSize: 40,
@@ -275,8 +320,13 @@ export function StudioWorkspaceEditor({
           fontFamily: "body",
           color: "#1E2554",
           backgroundColor: "",
-          borderRadius: 20,
+          borderRadius: 14,
           align: "center",
+          binding: "CUSTOM",
+          fieldLabel: "Texto",
+          badgeIcon: "none",
+          badgeBgColor: "#3B438D",
+          autoFit: true,
         },
       };
     }
@@ -1266,11 +1316,13 @@ export function StudioWorkspaceEditor({
                 );
               })}
 
-              {/* Zonas Semânticas Demarcadas (Agenda / Contatos / Área Livre / Texto) */}
+              {/* Zonas Semânticas Demarcadas (Agenda / Contatos / Área Livre / Texto / Foto) */}
               {currentLayout.zones.map((zone) => {
                 const meta = ZONE_META[zone.type];
                 const isSel = selected?.kind === "zone" && selected.id === zone.id;
                 const isTextZone = zone.type === "CAMPO_TEXTO";
+                const isPhotoZone = zone.type === "FOTO_PROFISSIONAL";
+                const hasSmartVisual = (isTextZone && zone.textStyle) || isPhotoZone;
 
                 return (
                   <div
@@ -1289,26 +1341,27 @@ export function StudioWorkspaceEditor({
                       top: `${zone.y}px`,
                       width: `${zone.width}px`,
                       height: `${zone.height}px`,
+                      transform: zone.rotation ? `rotate(${zone.rotation}deg)` : undefined,
                       cursor: "move",
-                      border: isSel ? "3.5px solid #9333EA" : `3px dashed ${meta.border}`,
-                      backgroundColor: isTextZone
-                        ? zone.textStyle?.backgroundColor || "rgba(15, 118, 110, 0.08)"
-                        : `${meta.border}12`,
-                      borderRadius:
-                        isTextZone && zone.textStyle?.borderRadius
-                          ? `${zone.textStyle.borderRadius}px`
-                          : "10px",
+                      border: isSel
+                        ? "3.5px solid #9333EA"
+                        : hasSmartVisual
+                        ? `2px dashed ${meta.border}99`
+                        : `3px dashed ${meta.border}`,
+                      backgroundColor: hasSmartVisual ? "transparent" : `${meta.border}12`,
+                      borderRadius: isPhotoZone
+                        ? zone.photoStyle?.shape === "circle"
+                          ? "9999px"
+                          : `${zone.photoStyle?.borderRadius ?? 34}px`
+                        : isTextZone && zone.textStyle?.borderRadius
+                        ? `${zone.textStyle.borderRadius}px`
+                        : "10px",
                       zIndex: isSel ? 30 : 18,
                       boxSizing: "border-box",
                       display: "flex",
                       alignItems: "center",
-                      justifyContent:
-                        isTextZone && zone.textStyle?.align === "left"
-                          ? "flex-start"
-                          : isTextZone && zone.textStyle?.align === "right"
-                          ? "flex-end"
-                          : "center",
-                      padding: isTextZone ? "10px 18px" : "0",
+                      justifyContent: "center",
+                      padding: 0,
                     }}
                   >
                     {/* Etiqueta semântica flutuante no topo esquerdo da zona */}
@@ -1344,26 +1397,22 @@ export function StudioWorkspaceEditor({
                     </div>
 
                     {isTextZone && zone.textStyle ? (
-                      <div
-                        className={
-                          zone.textStyle.fontFamily === "pill"
-                            ? "font-art-pill"
-                            : zone.textStyle.fontFamily === "serif"
-                            ? "font-art-serif"
-                            : "font-art-body"
-                        }
-                        style={{
-                          width: "100%",
-                          textAlign: zone.textStyle.align,
-                          fontSize: `${zone.textStyle.fontSize}px`,
-                          fontWeight: zone.textStyle.fontWeight === "bold" ? 700 : 400,
-                          fontStyle: zone.textStyle.italic ? "italic" : "normal",
-                          color: zone.textStyle.color,
-                          lineHeight: 1.2,
-                          overflow: "hidden",
-                        }}
-                      >
-                        {zone.textStyle.defaultText}
+                      <div style={{ width: "100%", height: "100%", pointerEvents: "none" }}>
+                        <SmartTextZoneBox
+                          text={zone.textStyle.defaultText}
+                          ts={zone.textStyle}
+                          width={zone.width}
+                          height={zone.height}
+                        />
+                      </div>
+                    ) : isPhotoZone ? (
+                      <div style={{ width: "100%", height: "100%", pointerEvents: "none" }}>
+                        <SmartPhotoFrameBox
+                          photoUrl={null}
+                          alt={zone.label}
+                          photoStyle={zone.photoStyle}
+                          interactive={false}
+                        />
                       </div>
                     ) : (
                       <div
@@ -1561,6 +1610,160 @@ export function StudioWorkspaceEditor({
                   ))}
                 </div>
 
+                {/* Inclinação / Rotação da Área */}
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <span className="text-[11px] font-semibold text-slate-600">
+                      Inclinação / Rotação ({selectedZone.rotation ?? 0}°)
+                    </span>
+                    <div className="flex items-center gap-1">
+                      {[-2, 0, 2].map((deg) => (
+                        <button
+                          key={deg}
+                          type="button"
+                          onClick={() => updateZone(selectedZone.id, { rotation: deg })}
+                          className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold ${
+                            (selectedZone.rotation ?? 0) === deg
+                              ? "bg-[#3B438D] text-white border-[#3B438D]"
+                              : "bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100"
+                          }`}
+                        >
+                          {deg > 0 ? `+${deg}°` : `${deg}°`}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <input
+                    type="range"
+                    min={-25}
+                    max={25}
+                    step={0.5}
+                    value={selectedZone.rotation ?? 0}
+                    onChange={(e) =>
+                      updateZone(selectedZone.id, { rotation: Number(e.target.value) || 0 })
+                    }
+                    className="w-full accent-[#3B438D]"
+                  />
+                </div>
+
+                {/* Configuração da Moldura de Foto do Profissional */}
+                {selectedZone.type === "FOTO_PROFISSIONAL" && (
+                  <div className="bg-sky-50/70 border border-sky-200 rounded-xl p-3 space-y-2.5">
+                    <div className="font-bold text-sky-900">Estilo da Moldura de Foto</div>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {(
+                        [
+                          ["rounded", "Arredondado"],
+                          ["circle", "Círculo"],
+                        ] as const
+                      ).map(([shape, lbl]) => {
+                        const activeShape = (selectedZone.photoStyle?.shape ?? "rounded") === shape;
+                        return (
+                          <button
+                            key={shape}
+                            type="button"
+                            onClick={() =>
+                              updateZone(selectedZone.id, {
+                                photoStyle: {
+                                  borderRadius: selectedZone.photoStyle?.borderRadius ?? 34,
+                                  borderColor: selectedZone.photoStyle?.borderColor ?? "#639F57",
+                                  borderWidth: selectedZone.photoStyle?.borderWidth ?? 8,
+                                  backgroundColor:
+                                    selectedZone.photoStyle?.backgroundColor ?? "#E2E8F0",
+                                  fitMode: selectedZone.photoStyle?.fitMode ?? "cover",
+                                  shape,
+                                },
+                              })
+                            }
+                            className={`px-2 py-1.5 rounded-lg border text-[11px] font-bold ${
+                              activeShape
+                                ? "bg-[#3B438D] text-white border-[#3B438D]"
+                                : "bg-white text-slate-700 border-slate-200"
+                            }`}
+                          >
+                            {lbl}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      {(selectedZone.photoStyle?.shape ?? "rounded") !== "circle" && (
+                        <label className="block">
+                          <span className="text-[11px] text-slate-600">Cantos (px)</span>
+                          <input
+                            type="number"
+                            min={0}
+                            max={160}
+                            value={selectedZone.photoStyle?.borderRadius ?? 34}
+                            onChange={(e) =>
+                              updateZone(selectedZone.id, {
+                                photoStyle: {
+                                  shape: "rounded",
+                                  borderColor: selectedZone.photoStyle?.borderColor ?? "#639F57",
+                                  borderWidth: selectedZone.photoStyle?.borderWidth ?? 8,
+                                  backgroundColor:
+                                    selectedZone.photoStyle?.backgroundColor ?? "#E2E8F0",
+                                  fitMode: selectedZone.photoStyle?.fitMode ?? "cover",
+                                  borderRadius: Math.max(0, Number(e.target.value) || 0),
+                                },
+                              })
+                            }
+                            className="w-full mt-0.5 px-2 py-1 rounded-lg border border-slate-200 bg-white"
+                          />
+                        </label>
+                      )}
+                      <label className="block">
+                        <span className="text-[11px] text-slate-600">Borda (px)</span>
+                        <input
+                          type="number"
+                          min={0}
+                          max={30}
+                          value={selectedZone.photoStyle?.borderWidth ?? 8}
+                          onChange={(e) =>
+                            updateZone(selectedZone.id, {
+                              photoStyle: {
+                                shape: selectedZone.photoStyle?.shape ?? "rounded",
+                                borderRadius: selectedZone.photoStyle?.borderRadius ?? 34,
+                                borderColor: selectedZone.photoStyle?.borderColor ?? "#639F57",
+                                backgroundColor:
+                                  selectedZone.photoStyle?.backgroundColor ?? "#E2E8F0",
+                                fitMode: selectedZone.photoStyle?.fitMode ?? "cover",
+                                borderWidth: Math.max(0, Number(e.target.value) || 0),
+                              },
+                            })
+                          }
+                          className="w-full mt-0.5 px-2 py-1 rounded-lg border border-slate-200 bg-white"
+                        />
+                      </label>
+                    </div>
+                    <label className="block">
+                      <span className="text-[11px] text-slate-600">Cor da Borda</span>
+                      <input
+                        type="color"
+                        value={selectedZone.photoStyle?.borderColor || "#639F57"}
+                        onChange={(e) =>
+                          updateZone(selectedZone.id, {
+                            photoStyle: {
+                              shape: selectedZone.photoStyle?.shape ?? "rounded",
+                              borderRadius: selectedZone.photoStyle?.borderRadius ?? 34,
+                              borderWidth: selectedZone.photoStyle?.borderWidth ?? 8,
+                              backgroundColor:
+                                selectedZone.photoStyle?.backgroundColor ?? "#E2E8F0",
+                              fitMode: selectedZone.photoStyle?.fitMode ?? "cover",
+                              borderColor: e.target.value,
+                            },
+                          })
+                        }
+                        className="w-full h-8 rounded cursor-pointer border border-slate-200 mt-0.5"
+                      />
+                    </label>
+                    <p className="text-[11px] text-sky-800 leading-snug">
+                      Na tela <strong>Criar Postagem</strong>, esta moldura puxa a foto do médico e
+                      permite clicar em cima dela para escolher outra foto só naquela arte.
+                    </p>
+                  </div>
+                )}
+
                 {/* Configuração da Zona de Contatos da Unidade (extensível!) */}
                 {selectedZone.type === "CONTATOS_UNIDADE" && (
                   <div className="bg-emerald-50/70 border border-emerald-200 rounded-xl p-3 space-y-2">
@@ -1624,10 +1827,83 @@ export function StudioWorkspaceEditor({
                 {/* Configuração de Caixa de Texto */}
                 {selectedZone.type === "CAMPO_TEXTO" && selectedZone.textStyle && (
                   <div className="space-y-2.5 pt-2 border-t border-slate-100">
+                    <div className="bg-teal-50/70 border border-teal-200 rounded-xl p-2.5 space-y-2">
+                      <label className="block">
+                        <span className="text-[11px] font-bold text-teal-900">
+                          De onde vem o texto na tela de criação?
+                        </span>
+                        <select
+                          value={selectedZone.textStyle.binding ?? "CUSTOM"}
+                          onChange={(e) =>
+                            updateZone(selectedZone.id, {
+                              textStyle: {
+                                ...selectedZone.textStyle!,
+                                binding: e.target.value as TextFieldBinding,
+                              },
+                            })
+                          }
+                          className="w-full mt-1 px-2 py-1.5 rounded-lg border border-teal-300 bg-white text-[11px] font-semibold text-slate-800"
+                        >
+                          {(Object.keys(BINDING_LABELS) as TextFieldBinding[]).map((bKey) => (
+                            <option key={bKey} value={bKey}>
+                              {BINDING_LABELS[bKey]}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+
+                      {(selectedZone.textStyle.binding ?? "CUSTOM") === "CUSTOM" && (
+                        <label className="block">
+                          <span className="text-[11px] text-teal-900">
+                            Nome deste campo no formulário
+                          </span>
+                          <input
+                            type="text"
+                            value={selectedZone.textStyle.fieldLabel ?? selectedZone.label}
+                            onChange={(e) =>
+                              updateZone(selectedZone.id, {
+                                textStyle: {
+                                  ...selectedZone.textStyle!,
+                                  fieldLabel: e.target.value,
+                                },
+                              })
+                            }
+                            placeholder="Ex.: Motivo do aviso"
+                            className="w-full mt-0.5 px-2 py-1 rounded-lg border border-teal-200 bg-white"
+                          />
+                        </label>
+                      )}
+
+                      {selectedZone.textStyle.binding === "EVENT_DATE" && (
+                        <label className="block">
+                          <span className="text-[11px] text-teal-900">Formato da Data</span>
+                          <select
+                            value={selectedZone.textStyle.dateFormat ?? "LONG_PT"}
+                            onChange={(e) =>
+                              updateZone(selectedZone.id, {
+                                textStyle: {
+                                  ...selectedZone.textStyle!,
+                                  dateFormat: e.target.value as DateDisplayFormat,
+                                },
+                              })
+                            }
+                            className="w-full mt-0.5 px-2 py-1 rounded-lg border border-teal-200 bg-white text-[11px]"
+                          >
+                            <option value="LONG_PT">27 de Outubro</option>
+                            <option value="SHORT_DM">27/10</option>
+                            <option value="WEEKDAY_DM">Terça-feira | 27/10</option>
+                            <option value="FULL_PT">Terça-feira, 27 de Outubro</option>
+                          </select>
+                        </label>
+                      )}
+                    </div>
+
                     <div>
-                      <label className="block font-semibold text-slate-700 mb-1">Texto</label>
+                      <label className="block font-semibold text-slate-700 mb-1">
+                        Texto padrão / Exemplo na prévia
+                      </label>
                       <textarea
-                        rows={3}
+                        rows={2}
                         value={selectedZone.textStyle.defaultText}
                         onChange={(e) =>
                           updateZone(selectedZone.id, {
@@ -1793,6 +2069,88 @@ export function StudioWorkspaceEditor({
                         </div>
                       </div>
                     </div>
+
+                    {/* Pílula bipartida com ícone lateral + Ajuste automático de fonte */}
+                    <div className="grid grid-cols-2 gap-2 pt-1 border-t border-slate-100">
+                      <label className="block">
+                        <span className="text-[11px] text-slate-500">Ícone lateral (pílula)</span>
+                        <select
+                          value={selectedZone.textStyle.badgeIcon ?? "none"}
+                          onChange={(e) =>
+                            updateZone(selectedZone.id, {
+                              textStyle: {
+                                ...selectedZone.textStyle!,
+                                badgeIcon: e.target.value as ZoneBadgeIcon,
+                                badgeBgColor: selectedZone.textStyle!.badgeBgColor || "#3B438D",
+                                backgroundColor:
+                                  e.target.value !== "none" && !selectedZone.textStyle!.backgroundColor
+                                    ? "#639F57"
+                                    : selectedZone.textStyle!.backgroundColor,
+                              },
+                            })
+                          }
+                          className="w-full mt-0.5 px-2 py-1 rounded-lg border border-slate-200 bg-white text-[11px]"
+                        >
+                          <option value="none">Sem ícone</option>
+                          <option value="doctor">Médico</option>
+                          <option value="phone">Telefone</option>
+                          <option value="whatsapp">WhatsApp</option>
+                          <option value="pin">Localização</option>
+                          <option value="calendar">Calendário</option>
+                        </select>
+                      </label>
+                      {(selectedZone.textStyle.badgeIcon ?? "none") !== "none" ? (
+                        <label className="block">
+                          <span className="text-[11px] text-slate-500">Cor bloco ícone</span>
+                          <input
+                            type="color"
+                            value={selectedZone.textStyle.badgeBgColor || "#3B438D"}
+                            onChange={(e) =>
+                              updateZone(selectedZone.id, {
+                                textStyle: {
+                                  ...selectedZone.textStyle!,
+                                  badgeBgColor: e.target.value,
+                                },
+                              })
+                            }
+                            className="w-full h-8 rounded cursor-pointer border border-slate-200 mt-0.5"
+                          />
+                        </label>
+                      ) : (
+                        <label className="block">
+                          <span className="text-[11px] text-slate-500">Cantos (px)</span>
+                          <input
+                            type="number"
+                            min={0}
+                            max={80}
+                            value={selectedZone.textStyle.borderRadius ?? 0}
+                            onChange={(e) =>
+                              updateZone(selectedZone.id, {
+                                textStyle: {
+                                  ...selectedZone.textStyle!,
+                                  borderRadius: Math.max(0, Number(e.target.value) || 0),
+                                },
+                              })
+                            }
+                            className="w-full mt-0.5 px-2 py-1 rounded-lg border border-slate-200"
+                          />
+                        </label>
+                      )}
+                    </div>
+
+                    <label className="flex items-center gap-2 text-[11px] text-slate-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={selectedZone.textStyle.autoFit ?? true}
+                        onChange={(e) =>
+                          updateZone(selectedZone.id, {
+                            textStyle: { ...selectedZone.textStyle!, autoFit: e.target.checked },
+                          })
+                        }
+                        className="accent-[#3B438D]"
+                      />
+                      Reduzir letra automaticamente se o texto ficar longo
+                    </label>
                   </div>
                 )}
               </div>

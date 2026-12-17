@@ -1,13 +1,12 @@
 package br.com.abbac.sgc.marketing.dto;
 
-import br.com.abbac.sgc.marketing.model.PostType;
 import java.util.UUID;
 
 public record MarketingTemplateDto(
         UUID id,
         String code,
         String name,
-        PostType postType,
+        String postType,
         String primaryColor,
         String secondaryColor,
         String whatsappColor,

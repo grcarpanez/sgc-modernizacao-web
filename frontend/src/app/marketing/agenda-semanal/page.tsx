@@ -23,6 +23,7 @@ import { UnitsManager } from "@/components/marketing/UnitsManager";
 import { ProfessionalsManager } from "@/components/marketing/ProfessionalsManager";
 import { TemplatesManager } from "@/components/marketing/TemplatesManager";
 import { ElementsLibraryManager } from "@/components/marketing/ElementsLibraryManager";
+import { UniversalPostCreator } from "@/components/marketing/UniversalPostCreator";
 import { marketingApi } from "@/lib/api";
 import {
   computeScheduleLayoutPlan,
@@ -42,6 +43,7 @@ import type {
   ArtChannel,
   DaySchedule,
   FeedAspect,
+  MarketingPostType,
   MarketingProfessional,
   MarketingTemplate,
   MarketingUnit,
@@ -102,8 +104,10 @@ export default function AgendaSemanalPage() {
 
   const [units, setUnits] = useState<MarketingUnit[]>([]);
   const [professionals, setProfessionals] = useState<MarketingProfessional[]>([]);
+  const [postTypes, setPostTypes] = useState<MarketingPostType[]>([]);
   const [templates, setTemplates] = useState<MarketingTemplate[]>([]);
   const [elements, setElements] = useState<MarketingElement[]>([]);
+  const [selectedPostTypeCode, setSelectedPostTypeCode] = useState<string>("AGENDA_SEMANAL");
 
   const [selectedUnitId, setSelectedUnitId] = useState<string>("");
   const [weekStartDate, setWeekStartDate] = useState<string>(DEFAULT_SEED_WEEK);
@@ -186,14 +190,16 @@ export default function AgendaSemanalPage() {
   const loadMasterData = useCallback(async () => {
     try {
       setBackendError(null);
-      const [uList, pList, tList, eList] = await Promise.all([
+      const [uList, pList, ptList, tList, eList] = await Promise.all([
         marketingApi.listUnits(false),
         marketingApi.listProfessionals(),
+        marketingApi.listPostTypes(false),
         marketingApi.listTemplates(),
         marketingApi.listElements(),
       ]);
       setUnits(uList);
       setProfessionals(pList);
+      setPostTypes(ptList);
       setTemplates(tList);
       setElements(eList);
       setSelectedUnitId((prev) => {
@@ -786,6 +792,7 @@ export default function AgendaSemanalPage() {
         />
       ) : activeTab === "bases" ? (
         <TemplatesManager
+          postTypes={postTypes}
           templates={templates}
           elements={elements}
           onChanged={loadMasterData}
@@ -794,36 +801,100 @@ export default function AgendaSemanalPage() {
         <ElementsLibraryManager elements={elements} onChanged={loadMasterData} />
       ) : (
         <div className="space-y-5">
-          {/* Cabeçalho da Página */}
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#3B438D] bg-indigo-50 px-2.5 py-1 rounded-full mb-1">
-                <Sparkles className="w-3.5 h-3.5" />
-                Estúdio de Marketing • Feed & Stories
+          {/* Cabeçalho Unificado da Tela "Criar Postagem" + Seletor de Tipo de Post */}
+          <div className="bg-white rounded-2xl border border-slate-200/80 p-4 md:p-5 shadow-xs space-y-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#3B438D] bg-indigo-50 px-2.5 py-1 rounded-full mb-1">
+                  <Sparkles className="w-3.5 h-3.5" />
+                  Estúdio de Marketing • Feed & Stories
+                </div>
+                <h1 className="text-xl md:text-2xl font-bold text-slate-900">
+                  Criar Postagem
+                </h1>
               </div>
-              <h1 className="text-2xl font-bold text-slate-900">
-                Gerador de Agenda Médica Semanal
-              </h1>
+
+              {selectedPostTypeCode === "AGENDA_SEMANAL" && (
+                <button
+                  type="button"
+                  onClick={handleDownloadBatchZip}
+                  disabled={exporting !== null}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-slate-900 text-white text-xs font-bold hover:bg-slate-800 transition disabled:opacity-50 shadow-xs"
+                  title="Gera um arquivo ZIP contendo Feed + Story + Legenda de todas as unidades salvas nesta semana"
+                >
+                  {exporting === "zip" ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Archive className="w-4 h-4" />
+                  )}
+                  {exporting === "zip" ? "Montando ZIP..." : "Baixar Lote da Semana (ZIP)"}
+                </button>
+              )}
             </div>
 
-            <button
-              type="button"
-              onClick={handleDownloadBatchZip}
-              disabled={exporting !== null}
-              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-slate-900 text-white text-xs font-bold hover:bg-slate-800 transition disabled:opacity-50 shadow-xs"
-              title="Gera um arquivo ZIP contendo Feed + Story + Legenda de todas as unidades salvas nesta semana"
-            >
-              {exporting === "zip" ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
-              ) : (
-                <Archive className="w-4 h-4" />
-              )}
-              {exporting === "zip" ? "Montando ZIP..." : "Baixar Lote da Semana (ZIP)"}
-            </button>
+            {/* Seletor de Tipo de Post (carregado dinamicamente do banco!) */}
+            <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100">
+              <span className="text-xs font-bold text-slate-500 mr-1">O que vamos criar agora?</span>
+              {postTypes
+                .filter((pt) => pt.active)
+                .map((pt) => {
+                  const isActive = selectedPostTypeCode === pt.code;
+                  return (
+                    <button
+                      key={pt.code}
+                      type="button"
+                      onClick={() => setSelectedPostTypeCode(pt.code)}
+                      className={`px-3.5 py-2 rounded-xl text-xs font-bold border transition ${
+                        isActive
+                          ? "bg-[#3B438D] text-white border-[#3B438D] shadow-xs"
+                          : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100"
+                      }`}
+                    >
+                      {pt.name}
+                    </button>
+                  );
+                })}
+              <button
+                type="button"
+                onClick={() => setActiveTab("bases")}
+                className="ml-auto text-xs font-semibold text-[#3B438D] hover:underline"
+              >
+                + Gerenciar Tipos & Bases
+              </button>
+            </div>
           </div>
 
-          {/* Grade Principal: Editor à esquerda + Prévia Viva à direita */}
-          <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
+          {selectedPostTypeCode !== "AGENDA_SEMANAL" ? (
+            (() => {
+              const chosenPt =
+                postTypes.find((pt) => pt.code === selectedPostTypeCode) ??
+                postTypes.find((pt) => pt.active) ?? {
+                  code: selectedPostTypeCode,
+                  name: selectedPostTypeCode,
+                  description: null,
+                  icon: "sparkles",
+                  supportsCarousel: true,
+                  isSystem: false,
+                  sortOrder: 100,
+                  active: true,
+                };
+              return (
+                <UniversalPostCreator
+                  postType={chosenPt}
+                  units={units}
+                  selectedUnitId={selectedUnitId}
+                  onSelectUnit={setSelectedUnitId}
+                  templates={templates}
+                  professionals={professionals}
+                  elements={elements}
+                  onOpenBasesTab={() => setActiveTab("bases")}
+                  showToast={showToast}
+                />
+              );
+            })()
+          ) : (
+            /* Grade Principal: Editor de Agenda Semanal à esquerda + Prévia Viva à direita */
+            <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
             <div className="xl:col-span-7">
               <ScheduleEditorPanel
                 units={units}
@@ -1146,6 +1217,7 @@ export default function AgendaSemanalPage() {
               </div>
             </div>
           </div>
+          )}
         </div>
       )}
 

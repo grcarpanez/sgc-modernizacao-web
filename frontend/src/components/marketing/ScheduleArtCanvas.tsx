@@ -23,6 +23,7 @@ import {
   type LayoutBand,
 } from "@/lib/layoutEngine";
 import { ElementVisual } from "./ElementVisual";
+import { SmartTextZoneBox } from "./ZoneBadgeSvg";
 
 interface ScheduleArtCanvasProps {
   unit: MarketingUnit;
@@ -375,46 +376,21 @@ export function ScheduleArtCanvas({
   const renderTextZone = (zone: StudioZone, zIndex: number) => {
     const ts = zone.textStyle;
     if (!ts) return null;
-    const fontClass =
-      ts.fontFamily === "serif"
-        ? "font-art-serif"
-        : ts.fontFamily === "pill"
-        ? "font-art-pill"
-        : "font-art-body";
     return (
       <div
         key={zone.id}
-        className={fontClass}
         style={{
           position: "absolute",
           left: `${zone.x}px`,
           top: `${zone.y}px`,
           width: `${zone.width}px`,
           height: `${zone.height}px`,
+          transform: zone.rotation ? `rotate(${zone.rotation}deg)` : undefined,
           zIndex,
-          display: "flex",
-          alignItems: "center",
-          justifyContent:
-            ts.align === "left"
-              ? "flex-start"
-              : ts.align === "right"
-              ? "flex-end"
-              : "center",
-          textAlign: ts.align,
-          color: ts.color,
-          backgroundColor: ts.backgroundColor || "transparent",
-          borderRadius: ts.borderRadius ? `${ts.borderRadius}px` : undefined,
-          padding: ts.backgroundColor ? "10px 24px" : "0 8px",
-          fontSize: `${ts.fontSize}px`,
-          fontWeight: ts.fontWeight === "bold" ? 700 : 400,
-          fontStyle: ts.italic ? "italic" : "normal",
-          lineHeight: 1.18,
-          overflow: "hidden",
-          wordBreak: "break-word",
           boxSizing: "border-box",
         }}
       >
-        <span style={{ width: "100%" }}>{ts.defaultText}</span>
+        <SmartTextZoneBox text={ts.defaultText} ts={ts} width={zone.width} height={zone.height} />
       </div>
     );
   };

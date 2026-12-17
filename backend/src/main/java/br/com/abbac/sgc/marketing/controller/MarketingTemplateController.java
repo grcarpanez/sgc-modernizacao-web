@@ -3,7 +3,6 @@ package br.com.abbac.sgc.marketing.controller;
 import br.com.abbac.sgc.marketing.dto.DuplicateTemplateRequest;
 import br.com.abbac.sgc.marketing.dto.MarketingTemplateDto;
 import br.com.abbac.sgc.marketing.dto.MarketingTemplateRequest;
-import br.com.abbac.sgc.marketing.model.PostType;
 import br.com.abbac.sgc.marketing.service.MarketingTemplateService;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
@@ -23,7 +22,7 @@ public class MarketingTemplateController {
     }
 
     @GetMapping
-    public List<MarketingTemplateDto> list(@RequestParam(required = false) PostType postType) {
+    public List<MarketingTemplateDto> list(@RequestParam(required = false) String postType) {
         return templateService.listAll(postType);
     }
 
