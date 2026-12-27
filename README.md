@@ -58,7 +58,7 @@ Todo o levantamento de engenharia reversa e a especificação da nova plataforma
 6. **[`06_guia_execucao_ia_agentica.md`](especificacao_tecnica/06_guia_execucao_ia_agentica.md)**  
    *Guia arquitetural de implementação da aplicação Web, endpoints da API REST, estratégia de migração de dados (ETL) e plano de testes.*
 7. **[`07_pendencias_migracao_e_ajustes_schema.md`](especificacao_tecnica/07_pendencias_migracao_e_ajustes_schema.md)**  
-   *Memória consolidada de revisão do schema moderno (66 tabelas em 5 schemas PostgreSQL), regras de segurança, benefícios terceirizados, módulos futuros e checklist completo do ETL.*
+   *Memória consolidada de revisão do schema moderno (69 tabelas em 5 schemas PostgreSQL), regras de segurança/LGPD, benefícios terceirizados, módulos futuros e checklist completo do ETL.*
 8. **[`08_rotinas_operacionais_nao_documentadas.md`](especificacao_tecnica/08_rotinas_operacionais_nao_documentadas.md)**  
    *Catálogo das rotinas operacionais reais que não existiam no sistema desktop legado (reativação, acordos parcelados, pagamentos antecipados, PJ pós-pago, conferência Porto Seguro, arquivo morto e futuros módulos).*
 
