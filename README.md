@@ -57,3 +57,45 @@ Todo o levantamento de engenharia reversa e a especificação da nova plataforma
    *Especificação completa das consultas SQL, agrupamentos e fórmulas dos relatórios gerenciais e financeiros.*
 6. **[`06_guia_execucao_ia_agentica.md`](especificacao_tecnica/06_guia_execucao_ia_agentica.md)**  
    *Guia arquitetural de implementação da aplicação Web, endpoints da API REST, estratégia de migração de dados (ETL) e plano de testes.*
+7. **[`07_pendencias_migracao_e_ajustes_schema.md`](especificacao_tecnica/07_pendencias_migracao_e_ajustes_schema.md)**  
+   *Memória consolidada de revisão do schema moderno (66 tabelas em 5 schemas PostgreSQL), regras de segurança, benefícios terceirizados, módulos futuros e checklist completo do ETL.*
+8. **[`08_rotinas_operacionais_nao_documentadas.md`](especificacao_tecnica/08_rotinas_operacionais_nao_documentadas.md)**  
+   *Catálogo das rotinas operacionais reais que não existiam no sistema desktop legado (reativação, acordos parcelados, pagamentos antecipados, PJ pós-pago, conferência Porto Seguro, arquivo morto e futuros módulos).*
+
+---
+
+## Glossário de Nomenclaturas do Sistema
+
+| Termo Oficial | O que Significa na Prática |
+| :--- | :--- |
+| **Taxa de Inscrição** (`TAXA_ADESAO`) | Cobrança paga no ato da assinatura do contrato PF: valor fixo (hoje R\$ 25,00) + 1ª mensalidade do titular e dependentes (hoje R\$ 28,00 titular + R\$ 4,00/dep.). Na ficha técnica, o valor fixo fica discriminado em `valor_taxa_embutida`. |
+| **Taxa Associativa** (`MENSALIDADE_PF`) | Anuidade do plano assistencial (hoje R\$ 336,00/ano titular + R\$ 48,00/ano por dependente), paga em 12 parcelas mensais iguais (`01/12` a `12/12`) ou à vista na **Cota Única** com 20% de desconto. |
+| **Manutenção Anual** (`TAXA_MANUTENCAO`) | Valor fixo anual (hoje R\$ 25,00) cobrado **a partir do 2º ano/renovação** do contrato PF (o 1º carnê pós-adesão ou pós-reativação é isento). Somada na parcela `01/12` e, **sem desconto dos 20%**, na lâmina `UNICA`. |
+| **Cota Única Anual** (`COTA_UNICA_ANUAL` / `'UNICA'`) | Lâmina opcional de pagamento à vista com 20% de desconto exclusivo sobre as 12 mensalidades (`Taxa Associativa`), quitando em cascata todas as 12 parcelas do carnê. Padrão novo: `anomes = AA + '99'` (com suporte automático ao histórico `'AA98'`). |
+| **Taxa de Adição de Dependente** (`TAXA_ADICAO_DEPENDENTE`) | Cobrança por inclusão de novo dependente após a adesão inicial (configurável; remoção de dependente é gratuita). |
+| **Parcela Pulada (`PP` / `SO_PP`)** | Mensalidade vencida em aberto para a qual o associado já pagou outra mensalidade de mês posterior. `SO_PP` indica que todas as pendências em atraso são meses antigos pulados, sem atraso consecutivo recente. |
+| **Carência vs. Tolerância de Atraso** | **Carência** é o prazo/requisito de espera para ter **direito de uso** de um benefício (jamais isenta pagamento). **Tolerância de Parcelas em Atraso** é quantas parcelas vencidas um benefício terceirizado (ex.: Funeral) tolera antes de excluir a pessoa da planilha mensal. |
+| **Novação / Acordo (`REN 01/M..REN M/M`)** | Renegociação que substitui parcelas vencidas por novas parcelas de acordo (`REN 01/M`, inclusive `REN 01/01` à vista). As parcelas antigas são baixadas no Sicoob após quitação da entrada (ou no ato se sem entrada), evitando cobrança dupla no DDA. *(O rótulo `'DEBIT'` existe apenas para histórico legado.)* |
+| **Nosso Número** | Código sequencial único de cada boleto no Sicoob (7 dígitos + 1 dígito verificador Módulo 11), usado como chave principal de conciliação bancária. |
+| **NSA (`nsa_sequencial`)** | *Número Sequencial de Arquivo* — contador automático crescente das remessas CNAB 240 enviadas ao banco (evita envio duplicado). |
+| **Uso da Empresa (CNAB)** | Campo invisível no boleto impresso (25 posições no CNAB 240) devolvido pelo banco no retorno, gravando `num_carne(8) + num_adesao(8) + anomes(4)` para conciliação sem ambiguidade. |
+| **Arquivo Morto (`legado_arquivo`)** | Gaveta congelada somente-leitura no PostgreSQL (sem manter o Firebird em produção) prevista para a etapa de migração, preservando o histórico antigo para busca por CPF e resgate automático na Reativação com perdão de dívidas antigas. |
+
+---
+
+## Tabela Oficial de Códigos do `Nº do Documento` no Boleto/Carnê
+
+Todo boleto emitido carrega no campo **`Nº do Documento`** ("Seu Número", gravado de forma imutável em `parcelas.numero_documento_boleto`) o padrão numérico **`num_adesao + anomes(4) + dígito_tipo(1)`** *(ex.: adesão `19500`, competência `2610`, carnê regular `1` → `1950026101`)*:
+
+| Dígito Final | Significado / Finalidade | `tipo_parcela` no Banco |
+| :---: | :--- | :--- |
+| **`1`** | Carnê Regular PF, Cota Única Anual ou Boleto Mensal PJ | `MENSALIDADE_PF`, `COTA_UNICA_ANUAL`, `FATURA_MENSAL_PJ` |
+| **`2`** | Taxa de Inscrição / Adesão Inicial | `TAXA_ADESAO` |
+| **`3`** | Taxa de Reativação de Contrato | `TAXA_REATIVACAO` |
+| **`4`** | Renegociação / Acordo (`REN 01/M`) ou `'DEBIT'` legado | `ACORDO_RENEGOCIACAO` |
+| **`5`** | Taxa de 2ª Via (Carteirinha ou Carnê) | `TAXA_SEGUNDA_VIA` |
+| **`6`** | Taxa de Manutenção Anual avulsa PJ | `TAXA_MANUTENCAO` |
+| **`7`** | Taxa de Adição de Dependente | `TAXA_ADICAO_DEPENDENTE` |
+| **`8`, `9`, `0`** | *Reservados livres para rotinas futuras* | — |
+
+> **Regra da Foto Congelada:** Um dígito já atribuído nunca é reaproveitado para outra finalidade, e o `numero_documento_boleto` de uma parcela já emitida jamais é alterado.
