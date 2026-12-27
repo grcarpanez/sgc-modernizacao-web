@@ -22,7 +22,7 @@ O sistema original operava exclusivamente offline na matriz, exigindo a pré-ger
    - Tipagem forte com `ENUMs` de domínio, precisão monetária estrita (`NUMERIC(12,2)`), coluna calculada automática de receita líquida (`valor_liquido = valor_pago - valor_compensacao`) e índices parciais otimizados para consultas abaixo de `300 ms` sobre mais de 1 milhão de títulos;
    - Rastreabilidade completa de arquivos gerados/importados (`lotes_arquivos` com validação `SHA-256` contra reprocessamento duplicado) e trilha de auditoria (`auditoria_eventos`).
 3. **Motor Financeiro e Integração Bancária FEBRABAN CNAB 240:**
-   - Geração de carnês anuais PF com **12 parcelas mensais + 13ª cota anual (`ÚNICA`) com 20% de desconto** e baixa automática em cascata;
+   - Geração de carnês anuais PF com **12 parcelas mensais + 13ª cota anual (`ÚNICA`) com 20% de desconto** e liquidação automática em cascata;
    - Faturamento mensal corporativo PJ baseado na folha ativa;
    - Cobrança registrada **CNAB 240 Sicoob (`756`)** (cálculo de dígito verificador Módulo 11 com peso cíclico `3197`) e conciliação multicanal (**Sicoob `756`**, **Caixa Econômica Federal `104`** e importação de planilhas);
    - Correção de **10 bugs históricos** identificados na engenharia reversa do binário legado.
@@ -68,6 +68,7 @@ Todo o levantamento de engenharia reversa e a especificação da nova plataforma
 
 | Termo Oficial | O que Significa na Prática |
 | :--- | :--- |
+| **Liquidação vs. Baixa (Regra Oficial)** | **Liquidação** é exclusivamente o **pagamento / quitação** da parcela ou boleto (no balcão/caixa, Pix, cartão, planilha ou retorno bancário CNAB `'06'`; no banco: `liquidado_por_usuario_id`, `liquidado_em`, `origem_liquidacao` e evento `LIQUIDACAO`). **Baixa (Bancária)** é exclusivamente a **retirada / cancelamento do registro do boleto no banco** (remessa CNAB `'02'` — Pedido de Baixa, e retorno CNAB `'09'` — Baixa Confirmada, avisando ao banco para não cobrar mais aquele título). *(Para retirada de arquivos da nuvem ao computador usa-se sempre **Download**: `download_em`, `download_por_usuario_id`.)* |
 | **Taxa de Inscrição** (`TAXA_ADESAO`) | Cobrança paga no ato da assinatura do contrato PF: valor fixo (hoje R\$ 25,00) + 1ª mensalidade do titular e dependentes (hoje R\$ 28,00 titular + R\$ 4,00/dep.). Na ficha técnica, o valor fixo fica discriminado em `valor_taxa_embutida`. |
 | **Taxa Associativa** (`MENSALIDADE_PF`) | Anuidade do plano assistencial (hoje R\$ 336,00/ano titular + R\$ 48,00/ano por dependente), paga em 12 parcelas mensais iguais (`01/12` a `12/12`) ou à vista na **Cota Única** com 20% de desconto. |
 | **Manutenção Anual** (`TAXA_MANUTENCAO`) | Valor fixo anual (hoje R\$ 25,00) cobrado **a partir do 2º ano/renovação** do contrato PF (o 1º carnê pós-adesão ou pós-reativação é isento). Somada na parcela `01/12` e, **sem desconto dos 20%**, na lâmina `UNICA`. |
